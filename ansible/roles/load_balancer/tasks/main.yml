@@ -1,0 +1,50 @@
+---
+- name: Install HAProxy and Keepalived without starting defaults
+  ansible.builtin.apt:
+    name: "{{ load_balancer_packages }}"
+    state: present
+    update_cache: true
+    cache_valid_time: 3600
+    policy_rc_d: 101
+
+- name: Configure HAProxy to route only to the Patroni primary
+  ansible.builtin.template:
+    src: haproxy.cfg.j2
+    dest: /etc/haproxy/haproxy.cfg
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Restart HAProxy
+
+- name: Configure Keepalived unicast VRRP and the client VIP
+  ansible.builtin.template:
+    src: keepalived.conf.j2
+    dest: /etc/keepalived/keepalived.conf
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Restart Keepalived
+
+- name: Validate the rendered HAProxy configuration
+  ansible.builtin.command:
+    argv:
+      - haproxy
+      - -c
+      - -f
+      - /etc/haproxy/haproxy.cfg
+  changed_when: false
+
+- name: Apply proxy configuration changes
+  ansible.builtin.meta: flush_handlers
+
+- name: Enable and start HAProxy
+  ansible.builtin.systemd:
+    name: haproxy
+    enabled: true
+    state: started
+
+- name: Enable and start Keepalived
+  ansible.builtin.systemd:
+    name: keepalived
+    enabled: true
+    state: started

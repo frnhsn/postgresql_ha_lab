@@ -1,0 +1,44 @@
+---
+- name: Validate required local credentials before changing guests
+  hosts: database
+  gather_facts: false
+  tasks:
+    - name: Require encrypted database credentials
+      ansible.builtin.assert:
+        that:
+          - vault_postgres_superuser_password is defined
+          - vault_postgres_superuser_password | length >= 20
+          - vault_postgres_replication_password is defined
+          - vault_postgres_replication_password | length >= 20
+          - vault_patroni_rest_password is defined
+          - vault_patroni_rest_password | length >= 20
+        fail_msg: >-
+          Create ansible/group_vars/all/vault.yml from the example, replace
+          every placeholder with a unique password of at least 20 characters,
+          then encrypt it with ansible-vault.
+      no_log: true
+      run_once: true
+
+- name: Prepare all cluster guests
+  hosts: all
+  become: true
+  roles:
+    - common
+
+- name: Configure the etcd distributed configuration store
+  hosts: etcd
+  become: true
+  roles:
+    - etcd
+
+- name: Configure the Patroni PostgreSQL cluster
+  hosts: database
+  become: true
+  roles:
+    - postgresql_patroni
+
+- name: Configure client routing and the virtual IP
+  hosts: load_balancers
+  become: true
+  roles:
+    - load_balancer

@@ -1,0 +1,58 @@
+---
+- name: Install etcd packages without starting the default service
+  ansible.builtin.apt:
+    name: "{{ etcd_packages }}"
+    state: present
+    update_cache: true
+    cache_valid_time: 3600
+    policy_rc_d: 101
+
+- name: Ensure the etcd data directory exists
+  ansible.builtin.file:
+    path: "{{ etcd_data_dir }}"
+    state: directory
+    owner: etcd
+    group: etcd
+    mode: "0700"
+
+- name: Configure etcd cluster membership and listeners
+  ansible.builtin.template:
+    src: etcd.yml.j2
+    dest: /etc/etcd/etcd.yml
+    owner: root
+    group: etcd
+    mode: "0640"
+  notify: Restart etcd
+
+- name: Ensure the etcd systemd override directory exists
+  ansible.builtin.file:
+    path: /etc/systemd/system/etcd.service.d
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Override the package etcd command with the managed configuration
+  ansible.builtin.copy:
+    dest: /etc/systemd/system/etcd.service.d/override.conf
+    owner: root
+    group: root
+    mode: "0644"
+    content: |
+      [Service]
+      ExecStart=
+      ExecStart=/usr/bin/etcd --config-file=/etc/etcd/etcd.yml
+      Restart=on-failure
+      RestartSec=5s
+  notify:
+    - Reload systemd
+    - Restart etcd
+
+- name: Apply pending etcd configuration changes
+  ansible.builtin.meta: flush_handlers
+
+- name: Enable and start etcd
+  ansible.builtin.systemd:
+    name: etcd
+    enabled: true
+    state: started

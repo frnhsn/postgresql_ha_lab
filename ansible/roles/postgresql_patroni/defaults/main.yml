@@ -1,0 +1,7 @@
+---
+postgres_packages:
+  - "postgresql-{{ postgres_major_version }}"
+  - "postgresql-client-{{ postgres_major_version }}"
+  - "postgresql-contrib-{{ postgres_major_version }}"
+  - patroni
+  - python3-etcd

@@ -1,0 +1,28 @@
+global
+    log /dev/log local0
+    maxconn 256
+    user haproxy
+    group haproxy
+    daemon
+
+defaults
+    log global
+    mode tcp
+    option tcplog
+    timeout connect 5s
+    timeout client 1m
+    timeout server 1m
+    timeout check 5s
+
+frontend postgres_write
+    bind *:{{ haproxy_frontend_port }}
+    default_backend patroni_primary
+
+backend patroni_primary
+    mode tcp
+    option httpchk GET /primary
+    http-check expect status 200
+    default-server inter 2s fall 3 rise 2 on-marked-down shutdown-sessions
+{% for member in groups['database'] %}
+    server {{ member }} {{ hostvars[member].ansible_host }}:{{ postgres_port }} check port {{ patroni_rest_port }}
+{% endfor %}

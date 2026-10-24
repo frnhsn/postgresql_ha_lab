@@ -1,0 +1,12 @@
+.terraform/
+terraform/terraform.tfstate
+terraform/terraform.tfstate.backup
+terraform/.generated/*
+!terraform/.generated/.gitkeep
+terraform/terraform.tfvars
+ansible/inventory/generated.json
+ansible/inventory/generated.json.tmp
+ansible/group_vars/all/vault.yml
+ansible/.vault_pass
+__pycache__/
+*.py[cod]

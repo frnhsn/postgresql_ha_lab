@@ -1,0 +1,5 @@
+---
+# Replace these values, then encrypt this file with `ansible-vault encrypt`.
+vault_postgres_superuser_password: "CHANGE_ME_USE_A_UNIQUE_STRONG_PASSWORD"
+vault_postgres_replication_password: "CHANGE_ME_USE_ANOTHER_UNIQUE_PASSWORD"
+vault_patroni_rest_password: "CHANGE_ME_USE_A_THIRD_UNIQUE_PASSWORD"

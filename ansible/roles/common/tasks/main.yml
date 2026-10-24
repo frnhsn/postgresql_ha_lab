@@ -1,0 +1,19 @@
+---
+- name: Install common guest utilities
+  ansible.builtin.apt:
+    name:
+      - ca-certificates
+      - python3
+      - python3-apt
+      - netcat-openbsd
+      - systemd-timesyncd
+    state: present
+    update_cache: true
+    cache_valid_time: 3600
+    policy_rc_d: 101
+
+- name: Ensure time synchronization is enabled
+  ansible.builtin.systemd:
+    name: systemd-timesyncd
+    enabled: true
+    state: started

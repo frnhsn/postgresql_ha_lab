@@ -1,0 +1,87 @@
+---
+- name: Verify etcd quorum
+  hosts: etcd
+  become: true
+  gather_facts: false
+  tasks:
+    - name: Check all etcd endpoints
+      ansible.builtin.command:
+        argv:
+          - etcdctl
+          - --endpoints={{ groups['etcd'] | map('extract', hostvars, 'ansible_host') | map('regex_replace', '$', ':' ~ etcd_client_port) | join(',') }}
+          - endpoint
+          - health
+          - --cluster
+      environment:
+        ETCDCTL_API: "3"
+      register: etcd_health
+      changed_when: false
+      run_once: true
+
+    - name: Require every etcd endpoint to be healthy
+      ansible.builtin.assert:
+        that:
+          - etcd_health.rc == 0
+        fail_msg: "etcd endpoint health failed: {{ etcd_health.stderr | default(etcd_health.stdout) }}"
+      run_once: true
+
+- name: Verify Patroni, the VIP, and client connectivity
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  tasks:
+    - name: Wait for every Patroni REST endpoint
+      ansible.builtin.wait_for:
+        host: "{{ hostvars[item].ansible_host }}"
+        port: "{{ patroni_rest_port }}"
+        state: started
+        timeout: 120
+      loop: "{{ groups['database'] }}"
+
+    - name: Query the primary health endpoint on every database node
+      ansible.builtin.uri:
+        url: "http://{{ hostvars[item].ansible_host }}:{{ patroni_rest_port }}/primary"
+        method: GET
+        status_code: [200, 503]
+        return_content: false
+      loop: "{{ groups['database'] }}"
+      register: patroni_primary_checks
+
+    - name: Query the replica health endpoint on every database node
+      ansible.builtin.uri:
+        url: "http://{{ hostvars[item].ansible_host }}:{{ patroni_rest_port }}/replica"
+        method: GET
+        status_code: [200, 503]
+        return_content: false
+      loop: "{{ groups['database'] }}"
+      register: patroni_replica_checks
+
+    - name: Require one primary and two replicas
+      ansible.builtin.assert:
+        that:
+          - (patroni_primary_checks.results | selectattr('status', 'equalto', 200) | list | length) == 1
+          - (patroni_replica_checks.results | selectattr('status', 'equalto', 200) | list | length) == 2
+        fail_msg: "Patroni must report exactly one primary and two replicas."
+
+    - name: Wait for the HAProxy client endpoint
+      ansible.builtin.wait_for:
+        host: "{{ vip_address }}"
+        port: "{{ postgres_port }}"
+        state: started
+        timeout: 60
+
+    - name: Confirm PostgreSQL responds through the VIP
+      ansible.builtin.command:
+        argv:
+          - pg_isready
+          - --host={{ vip_address }}
+          - --port={{ postgres_port }}
+      delegate_to: "{{ groups['database'][0] }}"
+      register: vip_postgres_ready
+      changed_when: false
+
+    - name: Require a PostgreSQL response through the VIP
+      ansible.builtin.assert:
+        that:
+          - vip_postgres_ready.rc == 0
+        fail_msg: "PostgreSQL did not respond through {{ vip_address }}:{{ postgres_port }}."

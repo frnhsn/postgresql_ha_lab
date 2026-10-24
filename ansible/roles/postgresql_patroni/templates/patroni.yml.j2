@@ -1,0 +1,63 @@
+scope: {{ patroni_cluster_name }}
+namespace: /service/
+name: {{ inventory_hostname }}
+
+restapi:
+  listen: "{{ ansible_host }}:{{ patroni_rest_port }}"
+  connect_address: "{{ ansible_host }}:{{ patroni_rest_port }}"
+  authentication:
+    username: {{ patroni_rest_user }}
+    password: {{ vault_patroni_rest_password | to_json }}
+
+etcd3:
+  hosts:
+{% for member in groups['etcd'] %}
+    - "{{ hostvars[member].ansible_host }}:{{ etcd_client_port }}"
+{% endfor %}
+
+bootstrap:
+  dcs:
+    ttl: {{ patroni_ttl }}
+    loop_wait: {{ patroni_loop_wait }}
+    retry_timeout: {{ patroni_retry_timeout }}
+    maximum_lag_on_failover: {{ patroni_maximum_lag_on_failover }}
+    postgresql:
+      use_pg_rewind: true
+      parameters:
+        wal_level: replica
+        hot_standby: "on"
+        wal_log_hints: "on"
+        max_wal_senders: 10
+        max_replication_slots: 10
+        max_connections: 100
+  initdb:
+    - encoding: UTF8
+    - data-checksums
+    - auth-host: scram-sha-256
+  users:
+    {{ patroni_replication_user }}:
+      password: {{ vault_postgres_replication_password | to_json }}
+      options:
+        - replication
+
+postgresql:
+  listen: "0.0.0.0:{{ postgres_port }}"
+  connect_address: "{{ ansible_host }}:{{ postgres_port }}"
+  data_dir: "{{ postgres_data_dir }}"
+  bin_dir: "{{ postgres_bin_dir }}"
+  pgpass: /var/lib/postgresql/.pgpass
+  authentication:
+    superuser:
+      username: {{ patroni_superuser }}
+      password: {{ vault_postgres_superuser_password | to_json }}
+    replication:
+      username: {{ patroni_replication_user }}
+      password: {{ vault_postgres_replication_password | to_json }}
+  use_pg_rewind: true
+  parameters:
+    unix_socket_directories: "/var/run/postgresql"
+  pg_hba:
+    - "local all all peer"
+    - "host all all 127.0.0.1/32 scram-sha-256"
+    - "host all all {{ lab_subnet }} scram-sha-256"
+    - "host replication {{ patroni_replication_user }} {{ lab_subnet }} scram-sha-256"

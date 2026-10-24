@@ -1,0 +1,12 @@
+---
+- name: Restart HAProxy
+  ansible.builtin.systemd:
+    name: haproxy
+    enabled: true
+    state: restarted
+
+- name: Restart Keepalived
+  ansible.builtin.systemd:
+    name: keepalived
+    enabled: true
+    state: restarted

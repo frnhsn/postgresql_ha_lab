@@ -1,0 +1,32 @@
+global_defs {
+    router_id {{ inventory_hostname | upper }}
+    enable_script_security
+}
+
+vrrp_script check_haproxy {
+    script "/usr/bin/pgrep -x haproxy"
+    interval 2
+    fall 2
+    rise 1
+    weight 0
+}
+
+vrrp_instance VI_POSTGRES {
+    state BACKUP
+    interface {{ ansible_default_ipv4.interface }}
+    virtual_router_id 51
+    priority {{ 150 if inventory_hostname == groups['load_balancers'][0] else 100 }}
+    advert_int 1
+    unicast_src_ip {{ ansible_host }}
+    unicast_peer {
+{% for member in groups['load_balancers'] if member != inventory_hostname %}
+        {{ hostvars[member].ansible_host }}
+{% endfor %}
+    }
+    virtual_ipaddress {
+        {{ vip_address }}/{{ vip_prefix }} dev {{ ansible_default_ipv4.interface }}
+    }
+    track_script {
+        check_haproxy
+    }
+}

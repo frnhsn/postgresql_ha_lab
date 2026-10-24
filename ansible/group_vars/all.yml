@@ -1,0 +1,17 @@
+---
+postgres_major_version: 16
+postgres_data_dir: "/var/lib/postgresql/{{ postgres_major_version }}/patroni"
+postgres_bin_dir: "/usr/lib/postgresql/{{ postgres_major_version }}/bin"
+patroni_config_file: /etc/patroni/config.yml
+etcd_data_dir: /var/lib/etcd/default
+etcd_client_port: 2379
+etcd_peer_port: 2380
+patroni_rest_port: 8008
+postgres_port: 5432
+patroni_rest_user: patroni_api
+patroni_superuser: postgres
+patroni_replication_user: replicator
+patroni_ttl: 30
+patroni_loop_wait: 10
+patroni_retry_timeout: 10
+patroni_maximum_lag_on_failover: 1048576

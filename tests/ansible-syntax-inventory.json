@@ -1,0 +1,26 @@
+{
+  "all": {
+    "children": {
+      "database": {
+        "hosts": {
+          "pg1": {},
+          "pg2": {},
+          "pg3": {}
+        }
+      },
+      "etcd": {
+        "hosts": {
+          "etcd1": {},
+          "etcd2": {},
+          "etcd3": {}
+        }
+      },
+      "load_balancers": {
+        "hosts": {
+          "lb1": {},
+          "lb2": {}
+        }
+      }
+    }
+  }
+}
