@@ -1,0 +1,44 @@
+locals {
+  hostvars = {
+    for name, node in local.nodes : name => {
+      ansible_host                 = local.management_ip[name]
+      ansible_user                 = "ubuntu"
+      ansible_ssh_private_key_file = pathexpand(var.ssh_private_key_file)
+      service_ip                   = local.service_ip[name]
+      zone                         = node.zone
+      client_ip                    = node.client ? local.client_ip[name] : null
+      client_interface             = node.client ? "client0" : null
+    }
+  }
+}
+
+output "ansible_inventory" {
+  value = {
+    all = {
+      vars = {
+        ansible_python_interpreter = "/usr/bin/python3"
+        ansible_user               = "ubuntu"
+        patroni_cluster_name       = var.cluster_name
+        cluster_name               = var.cluster_name
+        management_subnet          = var.management_subnet
+        client_subnet              = var.client_subnet
+        zone_subnets               = { for zone in ["zone-a", "zone-b", "zone-c"] : zone => local.networks[zone].cidr }
+        vip_address                = var.vip_address
+        vip_prefix                 = local.network_prefix["client"]
+      }
+      children = {
+        database       = { hosts = { for name, host in local.hostvars : name => host if local.nodes[name].role == "database" } }
+        etcd           = { hosts = { for name, host in local.hostvars : name => host if local.nodes[name].role == "etcd" } }
+        load_balancers = { hosts = { for name, host in local.hostvars : name => host if local.nodes[name].role == "load_balancers" } }
+      }
+    }
+  }
+}
+
+output "resource_budget" {
+  value = { vcpus = local.total_vcpus, memory_mib = local.total_memory_mib }
+}
+
+output "vip_address" {
+  value = var.vip_address
+}

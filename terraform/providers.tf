@@ -1,3 +1,0 @@
-provider "multipass" {}
-
-provider "local" {}

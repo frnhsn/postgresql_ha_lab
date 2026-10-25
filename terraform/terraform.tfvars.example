@@ -1,7 +1,0 @@
-cluster_name          = "pg-ha"
-ubuntu_image          = "24.04"
-ssh_public_key_file   = "~/.ssh/id_rsa.pub"
-ssh_private_key_file  = "~/.ssh/id_rsa"
-lab_subnet            = "10.97.0.0/24"
-vip_address           = "10.97.0.250"
-vip_prefix            = 24
