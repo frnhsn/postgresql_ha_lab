@@ -13,26 +13,32 @@ PROJECT = Path(__file__).resolve().parents[1]
 def valid_terraform_output():
     children = {}
     for group, members in {
-        "database": {"pg1": "10.97.0.11", "pg2": "10.97.0.12", "pg3": "10.97.0.13"},
-        "etcd": {"etcd1": "10.97.0.21", "etcd2": "10.97.0.22", "etcd3": "10.97.0.23"},
-        "load_balancers": {"lb1": "10.97.0.31", "lb2": "10.97.0.32"},
+        "database": {"pg1": ("10.97.0.11", "10.10.1.11", "zone-a"), "pg2": ("10.97.0.12", "10.10.2.12", "zone-b"), "pg3": ("10.97.0.13", "10.10.3.13", "zone-c")},
+        "etcd": {"etcd1": ("10.97.0.21", "10.10.1.21", "zone-a"), "etcd2": ("10.97.0.22", "10.10.2.22", "zone-b"), "etcd3": ("10.97.0.23", "10.10.3.23", "zone-c")},
+        "load_balancers": {"lb1": ("10.97.0.31", "10.10.1.31", "zone-a"), "lb2": ("10.97.0.32", "10.10.2.32", "zone-b")},
     }.items():
         children[group] = {
             "hosts": {
                 hostname: {
-                    "ansible_host": address,
+                    "ansible_host": management,
+                    "service_ip": service,
+                    "zone": zone,
                     "ansible_user": "ubuntu",
                     "ansible_ssh_private_key_file": "/tmp/id_rsa",
+                    **({"client_ip": f"10.20.0.{40 + index}", "client_interface": "eth1"} if group == "load_balancers" else {}),
                 }
-                for hostname, address in members.items()
+                for index, (hostname, (management, service, zone)) in enumerate(members.items(), start=1)
             }
         }
     inventory = {
         "all": {
             "vars": {
-                "lab_subnet": "10.97.0.0/24",
-                "vip_address": "10.97.0.250",
+                "management_subnet": "10.97.0.0/24",
+                "client_subnet": "10.20.0.0/24",
+                "zone_subnets": {"zone-a": "10.10.1.0/24", "zone-b": "10.10.2.0/24", "zone-c": "10.10.3.0/24"},
+                "vip_address": "10.20.0.250",
                 "vip_prefix": 24,
+                "cluster_name": "pg-ha",
             },
             "children": children,
         }

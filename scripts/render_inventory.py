@@ -28,12 +28,28 @@ def render_inventory(terraform_outputs: dict[str, Any]) -> dict[str, Any]:
 
     try:
         inventory_vars = inventory["all"]["vars"]
-        lab_network = ipaddress.ip_network(inventory_vars["lab_subnet"], strict=False)
+        management_subnet = ipaddress.ip_network(inventory_vars["management_subnet"], strict=False)
+        client_subnet = ipaddress.ip_network(inventory_vars["client_subnet"], strict=False)
+        zone_subnets = {
+            zone: ipaddress.ip_network(cidr, strict=False)
+            for zone, cidr in inventory_vars["zone_subnets"].items()
+        }
         vip_address = ipaddress.ip_address(inventory_vars["vip_address"])
-    except (KeyError, TypeError, ValueError) as exc:
-        raise ValueError("inventory must define a valid lab_subnet and vip_address") from exc
-    if lab_network.version != 4 or vip_address.version != 4:
-        raise ValueError("lab_subnet and vip_address must use IPv4")
+        vip_prefix = int(inventory_vars["vip_prefix"])
+        cluster_name = inventory_vars["cluster_name"]
+    except (KeyError, TypeError, ValueError, AttributeError) as exc:
+        raise ValueError("inventory must define management_subnet, client_subnet, zone_subnets, vip_address, vip_prefix, and cluster_name") from exc
+    if management_subnet.version != 4 or client_subnet.version != 4 or vip_address.version != 4:
+        raise ValueError("management_subnet, client_subnet, and vip_address must use IPv4")
+    if any(network.version != 4 for network in zone_subnets.values()):
+        raise ValueError("zone_subnets must use IPv4")
+
+    named_networks = [("management_subnet", management_subnet), ("client_subnet", client_subnet)]
+    named_networks.extend(sorted(zone_subnets.items()))
+    for index, (left_name, left_network) in enumerate(named_networks):
+        for right_name, right_network in named_networks[index + 1:]:
+            if left_network.overlaps(right_network):
+                raise ValueError(f"{left_name} overlaps {right_name}")
 
     seen_addresses: set[str] = set()
     for group_name, expected_count in EXPECTED_GROUP_COUNTS.items():
@@ -44,29 +60,59 @@ def render_inventory(terraform_outputs: dict[str, Any]) -> dict[str, Any]:
         for hostname, hostvars in hosts.items():
             if not isinstance(hostvars, dict):
                 raise ValueError(f"{hostname} has invalid host variables")
-            address = hostvars.get("ansible_host")
-            if not isinstance(address, str):
-                raise ValueError(f"{hostname} has invalid IPv4 address: {address!r}")
-            try:
-                parsed_address = ipaddress.ip_address(address)
-            except (ValueError, TypeError) as exc:
-                raise ValueError(f"{hostname} has invalid IPv4 address: {address!r}") from exc
-            if parsed_address.version != 4:
-                raise ValueError(f"{hostname} has invalid IPv4 address: {address!r}")
-            if parsed_address not in lab_network:
-                raise ValueError(f"{hostname} address is outside lab_subnet: {address}")
-            if address in seen_addresses:
-                raise ValueError(f"duplicate address in inventory: {address}")
-            seen_addresses.add(address)
-
+            for key in ("ansible_host", "service_ip"):
+                ip_value = hostvars.get(key)
+                if not isinstance(ip_value, str):
+                    raise ValueError(f"{hostname} is missing {key}")
+                try:
+                    parsed_ip = ipaddress.ip_address(ip_value)
+                except (ValueError, TypeError) as exc:
+                    raise ValueError(f"{hostname} has invalid {key}: {ip_value!r}") from exc
+                if parsed_ip.version != 4:
+                    raise ValueError(f"{hostname} has invalid {key}: {ip_value!r}")
+            address = hostvars["ansible_host"]
+            parsed_address = ipaddress.ip_address(address)
+            service_ip = hostvars["service_ip"]
+            parsed_service = ipaddress.ip_address(service_ip)
+            if parsed_address not in management_subnet:
+                raise ValueError(f"{hostname} ansible_host is outside management_subnet: {address}")
             for key in ("ansible_user", "ansible_ssh_private_key_file"):
                 if not isinstance(hostvars.get(key), str) or not hostvars[key].strip():
                     raise ValueError(f"{hostname} is missing {key}")
+            zone = hostvars.get("zone")
+            if zone not in zone_subnets:
+                raise ValueError(f"{hostname} has invalid zone: {zone!r}")
+            if parsed_service not in zone_subnets[zone]:
+                raise ValueError(f"{hostname} service_ip is outside zone subnet: {service_ip}")
+            if group_name == "load_balancers":
+                if not isinstance(hostvars.get("client_ip"), str) or not hostvars["client_ip"].strip():
+                    raise ValueError(f"{hostname} is missing client_ip")
+                if not isinstance(hostvars.get("client_interface"), str) or not hostvars["client_interface"].strip():
+                    raise ValueError(f"{hostname} is missing client_interface")
+                client_ip = hostvars["client_ip"]
+                try:
+                    parsed_client = ipaddress.ip_address(client_ip)
+                except (ValueError, TypeError) as exc:
+                    raise ValueError(f"{hostname} has invalid client_ip: {client_ip!r}") from exc
+                if parsed_client.version != 4:
+                    raise ValueError(f"{hostname} has invalid client_ip: {client_ip!r}")
+                if parsed_client not in client_subnet:
+                    raise ValueError(f"{hostname} client_ip is outside client_subnet: {client_ip}")
+            for ip_text in (address, service_ip):
+                if ip_text in seen_addresses:
+                    raise ValueError(f"duplicate address in inventory: {ip_text}")
+                seen_addresses.add(ip_text)
+            if group_name == "load_balancers" and client_ip in seen_addresses:
+                raise ValueError(f"duplicate address in inventory: {client_ip}")
+            if group_name == "load_balancers":
+                seen_addresses.add(client_ip)
 
-    if vip_address not in lab_network:
-        raise ValueError("VIP must be inside lab_subnet")
+    if vip_address not in client_subnet:
+        raise ValueError("VIP must be inside client_subnet")
     if str(vip_address) in seen_addresses:
         raise ValueError("VIP overlaps an instance address")
+    if cluster_name is None or not str(cluster_name).strip():
+        raise ValueError("cluster_name is required")
 
     return inventory
 

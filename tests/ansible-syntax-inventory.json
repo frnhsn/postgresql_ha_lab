@@ -1,24 +1,36 @@
 {
   "all": {
+    "vars": {
+      "management_subnet": "10.97.0.0/24",
+      "client_subnet": "10.20.0.0/24",
+      "zone_subnets": {
+        "zone-a": "10.10.1.0/24",
+        "zone-b": "10.10.2.0/24",
+        "zone-c": "10.10.3.0/24"
+      },
+      "vip_address": "10.20.0.250",
+      "vip_prefix": 24,
+      "cluster_name": "pg-ha"
+    },
     "children": {
       "database": {
         "hosts": {
-          "pg1": {},
-          "pg2": {},
-          "pg3": {}
+          "pg1": {"ansible_host": "10.97.0.11", "service_ip": "10.10.1.11", "zone": "zone-a", "ansible_user": "ubuntu", "ansible_ssh_private_key_file": "/tmp/id_rsa"},
+          "pg2": {"ansible_host": "10.97.0.12", "service_ip": "10.10.2.12", "zone": "zone-b", "ansible_user": "ubuntu", "ansible_ssh_private_key_file": "/tmp/id_rsa"},
+          "pg3": {"ansible_host": "10.97.0.13", "service_ip": "10.10.3.13", "zone": "zone-c", "ansible_user": "ubuntu", "ansible_ssh_private_key_file": "/tmp/id_rsa"}
         }
       },
       "etcd": {
         "hosts": {
-          "etcd1": {},
-          "etcd2": {},
-          "etcd3": {}
+          "etcd1": {"ansible_host": "10.97.0.21", "service_ip": "10.10.1.21", "zone": "zone-a", "ansible_user": "ubuntu", "ansible_ssh_private_key_file": "/tmp/id_rsa"},
+          "etcd2": {"ansible_host": "10.97.0.22", "service_ip": "10.10.2.22", "zone": "zone-b", "ansible_user": "ubuntu", "ansible_ssh_private_key_file": "/tmp/id_rsa"},
+          "etcd3": {"ansible_host": "10.97.0.23", "service_ip": "10.10.3.23", "zone": "zone-c", "ansible_user": "ubuntu", "ansible_ssh_private_key_file": "/tmp/id_rsa"}
         }
       },
       "load_balancers": {
         "hosts": {
-          "lb1": {},
-          "lb2": {}
+          "lb1": {"ansible_host": "10.97.0.31", "service_ip": "10.10.1.31", "zone": "zone-a", "client_ip": "10.20.0.41", "client_interface": "eth1", "ansible_user": "ubuntu", "ansible_ssh_private_key_file": "/tmp/id_rsa"},
+          "lb2": {"ansible_host": "10.97.0.32", "service_ip": "10.10.2.32", "zone": "zone-b", "client_ip": "10.20.0.42", "client_interface": "eth1", "ansible_user": "ubuntu", "ansible_ssh_private_key_file": "/tmp/id_rsa"}
         }
       }
     }
