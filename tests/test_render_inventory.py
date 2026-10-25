@@ -183,6 +183,25 @@ class RenderInventoryTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "management_subnet overlaps client_subnet"):
             render_inventory(output)
 
+    def test_rejects_zone_subnet_keys_other_than_zone_a_b_c(self):
+        output = terraform_output()
+        output["ansible_inventory"]["value"]["all"]["vars"]["zone_subnets"]["zone-d"] = "10.10.4.0/24"
+        with self.assertRaisesRegex(ValueError, "zone_subnets must define exactly zone-a, zone-b, zone-c"):
+            render_inventory(output)
+
+        output = terraform_output()
+        del output["ansible_inventory"]["value"]["all"]["vars"]["zone_subnets"]["zone-c"]
+        with self.assertRaisesRegex(ValueError, "zone_subnets must define exactly zone-a, zone-b, zone-c"):
+            render_inventory(output)
+
+    def test_rejects_vip_prefix_outside_ipv4_range_or_non_integer(self):
+        for value in (0, 33, "24x", True, 24.5):
+            with self.subTest(vip_prefix=value):
+                output = terraform_output()
+                output["ansible_inventory"]["value"]["all"]["vars"]["vip_prefix"] = value
+                with self.assertRaisesRegex(ValueError, "vip_prefix must be an integer from 1 to 32"):
+                    render_inventory(output)
+
     def test_rejects_malformed_zone_subnets_and_cluster_name(self):
         output = terraform_output()
         output["ansible_inventory"]["value"]["all"]["vars"]["zone_subnets"]["zone-a"] = "not-a-cidr"

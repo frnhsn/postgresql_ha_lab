@@ -10,6 +10,7 @@ from typing import Any
 
 
 EXPECTED_GROUP_COUNTS = {"database": 3, "etcd": 3, "load_balancers": 2}
+APPROVED_ZONES = {"zone-a", "zone-b", "zone-c"}
 
 
 def render_inventory(terraform_outputs: dict[str, Any]) -> dict[str, Any]:
@@ -35,14 +36,18 @@ def render_inventory(terraform_outputs: dict[str, Any]) -> dict[str, Any]:
             for zone, cidr in inventory_vars["zone_subnets"].items()
         }
         vip_address = ipaddress.ip_address(inventory_vars["vip_address"])
-        vip_prefix = int(inventory_vars["vip_prefix"])
+        vip_prefix = inventory_vars["vip_prefix"]
         cluster_name = inventory_vars["cluster_name"]
     except (KeyError, TypeError, ValueError, AttributeError) as exc:
         raise ValueError("inventory must define management_subnet, client_subnet, zone_subnets, vip_address, vip_prefix, and cluster_name") from exc
     if management_subnet.version != 4 or client_subnet.version != 4 or vip_address.version != 4:
         raise ValueError("management_subnet, client_subnet, and vip_address must use IPv4")
+    if set(zone_subnets) != APPROVED_ZONES:
+        raise ValueError("zone_subnets must define exactly zone-a, zone-b, zone-c")
     if any(network.version != 4 for network in zone_subnets.values()):
         raise ValueError("zone_subnets must use IPv4")
+    if not isinstance(vip_prefix, int) or isinstance(vip_prefix, bool) or not 1 <= vip_prefix <= 32:
+        raise ValueError("vip_prefix must be an integer from 1 to 32")
 
     named_networks = [("management_subnet", management_subnet), ("client_subnet", client_subnet)]
     named_networks.extend(sorted(zone_subnets.items()))
