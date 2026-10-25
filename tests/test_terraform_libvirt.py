@@ -90,6 +90,19 @@ class TerraformLibvirtStaticTests(unittest.TestCase):
         self.assertNotRegex(self.main, r"client0\s*=\s*each\.value\.client\s*\?[^\n]*:\s*null")
         self.assertIn("merge(", self.main)
 
+    def test_zone_networks_route_and_service_nics_route_to_other_zones(self):
+        for zone, subnet, number in (("zone-a", "zone_a_subnet", 3), ("zone-b", "zone_b_subnet", 4), ("zone-c", "zone_c_subnet", 5)):
+            self.assertRegex(
+                self.main,
+                rf'{re.escape(zone)}\s*=\s*\{{\s*cidr\s*=\s*var\.{subnet},\s*id\s*=\s*{number},\s*forwarding\s*=\s*"route"\s*\}}',
+            )
+        self.assertRegex(self.main, r'forward\s*=\s*each\.value\.forwarding\s*==\s*"none"\s*\?\s*null\s*:\s*\{\s*mode\s*=\s*each\.value\.forwarding\s*\}')
+        service_nic = self.main.split("service0 = {", 1)[1].split("\n      }", 1)[0]
+        self.assertIn("routes", service_nic)
+        self.assertIn('to  = network.cidr', service_nic)
+        self.assertIn('via = local.network_gateway[each.value.zone]', service_nic)
+        self.assertIn('zone != each.value.zone', service_nic)
+
     def test_outputs_match_task1_inventory_contract(self):
         for key in (
             "ansible_host",

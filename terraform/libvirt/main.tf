@@ -1,10 +1,10 @@
 locals {
   networks = {
-    management = { cidr = var.management_subnet, id = 1, isolated = false }
-    client     = { cidr = var.client_subnet, id = 2, isolated = true }
-    zone-a     = { cidr = var.zone_a_subnet, id = 3, isolated = true }
-    zone-b     = { cidr = var.zone_b_subnet, id = 4, isolated = true }
-    zone-c     = { cidr = var.zone_c_subnet, id = 5, isolated = true }
+    management = { cidr = var.management_subnet, id = 1, forwarding = "nat" }
+    client     = { cidr = var.client_subnet, id = 2, forwarding = "none" }
+    zone-a     = { cidr = var.zone_a_subnet, id = 3, forwarding = "route" }
+    zone-b     = { cidr = var.zone_b_subnet, id = 4, forwarding = "route" }
+    zone-c     = { cidr = var.zone_c_subnet, id = 5, forwarding = "route" }
   }
 
   nodes = {
@@ -85,7 +85,7 @@ resource "terraform_data" "topology_guard" {
 resource "libvirt_network" "lab" {
   for_each = local.networks
   name     = "${var.cluster_name}-${each.key}"
-  forward  = each.value.isolated ? null : { mode = "nat" }
+  forward  = each.value.forwarding == "none" ? null : { mode = each.value.forwarding }
   ips      = [{ address = local.network_gateway[each.key], prefix = local.network_prefix[each.key] }]
 }
 
@@ -118,6 +118,13 @@ resource "libvirt_cloudinit_disk" "config" {
         set-name  = "service0"
         dhcp4     = false
         addresses = ["${local.service_ip[each.key]}/${local.network_prefix[each.value.zone]}"]
+        routes = [
+          for zone, network in local.networks : {
+            to  = network.cidr
+            via = local.network_gateway[each.value.zone]
+          }
+          if startswith(zone, "zone-") && zone != each.value.zone
+        ]
       }
     },
     each.value.client ? {
