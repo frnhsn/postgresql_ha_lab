@@ -9,6 +9,7 @@ etcd_peer_port: 2380
 patroni_rest_port: 8008
 postgres_port: 5432
 patroni_rest_user: patroni_api
+patroni_cluster_name: "{{ cluster_name }}"
 patroni_superuser: postgres
 patroni_replication_user: replicator
 patroni_ttl: 30

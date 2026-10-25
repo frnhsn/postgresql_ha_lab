@@ -24,5 +24,5 @@ backend patroni_primary
     http-check expect status 200
     default-server inter 2s fall 3 rise 2 on-marked-down shutdown-sessions
 {% for member in groups['database'] %}
-    server {{ member }} {{ hostvars[member].ansible_host }}:{{ postgres_port }} check port {{ patroni_rest_port }}
+    server {{ member }} {{ hostvars[member].service_ip }}:{{ postgres_port }} check port {{ patroni_rest_port }}
 {% endfor %}

@@ -8,7 +8,7 @@
       ansible.builtin.command:
         argv:
           - etcdctl
-          - --endpoints={{ groups['etcd'] | map('extract', hostvars, 'ansible_host') | map('regex_replace', '$', ':' ~ etcd_client_port) | join(',') }}
+          - --endpoints={{ groups['etcd'] | map('extract', hostvars, 'service_ip') | map('regex_replace', '$', ':' ~ etcd_client_port) | join(',') }}
           - endpoint
           - health
           - --cluster
@@ -32,7 +32,7 @@
   tasks:
     - name: Wait for every Patroni REST endpoint
       ansible.builtin.wait_for:
-        host: "{{ hostvars[item].ansible_host }}"
+        host: "{{ hostvars[item].service_ip }}"
         port: "{{ patroni_rest_port }}"
         state: started
         timeout: 120
@@ -40,7 +40,7 @@
 
     - name: Query the primary health endpoint on every database node
       ansible.builtin.uri:
-        url: "http://{{ hostvars[item].ansible_host }}:{{ patroni_rest_port }}/primary"
+        url: "http://{{ hostvars[item].service_ip }}:{{ patroni_rest_port }}/primary"
         method: GET
         status_code: [200, 503]
         return_content: false
@@ -49,7 +49,7 @@
 
     - name: Query the replica health endpoint on every database node
       ansible.builtin.uri:
-        url: "http://{{ hostvars[item].ansible_host }}:{{ patroni_rest_port }}/replica"
+        url: "http://{{ hostvars[item].service_ip }}:{{ patroni_rest_port }}/replica"
         method: GET
         status_code: [200, 503]
         return_content: false
@@ -76,7 +76,6 @@
           - pg_isready
           - --host={{ vip_address }}
           - --port={{ postgres_port }}
-      delegate_to: "{{ groups['database'][0] }}"
       register: vip_postgres_ready
       changed_when: false
 
