@@ -102,6 +102,22 @@ class TerraformLibvirtStaticTests(unittest.TestCase):
         self.assertIn('to  = network.cidr', service_nic)
         self.assertIn('via = local.network_gateway[each.value.zone]', service_nic)
         self.assertIn('zone != each.value.zone', service_nic)
+        self.assertIn('startswith(zone, "zone-")', service_nic)
+
+    def test_management_default_route_uses_management_gateway(self):
+        management_nic = self.main.split("mgmt0 = {", 1)[1].split("\n      }", 1)[0]
+        self.assertIn('to = "default"', management_nic)
+        self.assertIn('via = local.network_gateway["management"]', management_nic)
+
+    def test_client_network_has_no_forwarding(self):
+        self.assertRegex(
+            self.main,
+            r'client\s*=\s*\{\s*cidr\s*=\s*var\.client_subnet,\s*id\s*=\s*2,\s*forwarding\s*=\s*"none"\s*\}',
+        )
+        self.assertRegex(
+            self.main,
+            r'forward\s*=\s*each\.value\.forwarding\s*==\s*"none"\s*\?\s*null\s*:',
+        )
 
     def test_outputs_match_task1_inventory_contract(self):
         for key in (

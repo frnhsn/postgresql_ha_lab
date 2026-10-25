@@ -96,3 +96,60 @@ Ran 35 tests ... OK
 ```
 
 No apply/plan/destroy, host networking/firewall changes, package installation, or physical-LAN attachment was performed. Actual libvirt route-network activation and cross-zone packets remain unverified here because `virsh`/a libvirt daemon is unavailable; the operator must verify routing on the deployment host after a separately authorized apply.
+
+## Follow-up review fix round: forwarding scope and runtime evidence
+
+### Investigation / findings
+
+Read the current libvirt network XML documentation at <https://libvirt.org/formatnetwork.html#connectivity> and the provider 0.9.1 network resource schema at <https://raw.githubusercontent.com/dmacvicar/terraform-provider-libvirt/v0.9.1/docs/resources/network.md>. Also inspected the installed provider's schema without connecting to libvirt:
+
+```text
+terraform -chdir=terraform/libvirt providers schema -json
+```
+
+Findings:
+
+- Libvirt documents `forward mode='route'` as forwarding guest traffic through the host IP routing stack without NAT, with incoming and outgoing sessions unrestricted. Its optional `dev` attribute restricts forwarding to one named host device only.
+- Provider 0.9.1 exposes `forward.dev` as one optional string. Each zone requires forwarding to *two* distinct peer-zone bridges, so choosing one `dev` cannot both permit all peer-zone paths and prevent forwarding elsewhere. Provider `libvirt_network` has no firewall-rule or nwfilter-definition resource.
+- Provider 0.9.1 domain interfaces do expose `filter_ref`, but this only attaches a named nwfilter that must already exist; the provider cannot create/manage that filter. Therefore no safe peer-only forwarding restriction is expressible in the current provider root without adding an external host-managed filter/policy. I did not set an arbitrary `dev`, create host rules/scripts, or claim `route` mode itself scopes forwarding.
+- Normal intended packet path: guest in zone A sends a packet for zone B/C to its service NIC's zone-A `.1` gateway. The host receives it on zone-A's libvirt bridge and routes it to the connected zone-B/C bridge. Return traffic is addressed to the origin zone subnet and the host routes it from that peer bridge back to zone A. The guest netplan routes describe this path, but do not constrain what a guest can send to the gateway or what the host forwards.
+- Consequently, peer-zone routing is statically configured but runtime reachability (including host forwarding, firewall backend behavior, and return path) remains unverified without a libvirt daemon/host test. The reviewer finding is not closed by Terraform validation.
+
+### Regression coverage
+
+Added checks that management's only default route points to its own `.1` gateway, service routes include only zone CIDRs other than the guest's own zone and use that zone's `.1` gateway, and client network forwarding is omitted. Command:
+
+```text
+python3 -m unittest discover -s tests -p 'test_terraform_libvirt.py' -v
+```
+
+Result: **15 tests, OK**. No Terraform implementation change was made in this round: the new tests cover already-present routing intent, while the forwarding-scope requirement is not safely implementable with the provider's available network resource. This is therefore a documented limitation, not a claimed code fix.
+
+### Operator prerequisite / safety boundary
+
+Before activating these networks, an operator must provide and verify a host-managed, lab-scoped forwarding/filter policy (or predefine suitable libvirt nwfilters and have deployment reference them) that:
+
+1. permits service forwarding only between the three named lab zone bridge interfaces and only for packets whose source and destination are within the corresponding configured zone CIDRs;
+2. denies forwarded traffic from/to zone bridges for destinations outside the other two lab zone CIDRs, with return traffic limited to established/related sessions as appropriate for the selected firewall manager;
+3. leaves management NAT/default routing independent and does not enable forwarding on the client network; and
+4. is installed with precedence that actually constrains libvirt's permissive route-mode rules, using unique lab bridge names and without changing host-wide default policies.
+
+No one-size-fits-all firewall commands are supplied because the host firewall manager/backend and libvirt version are unavailable, and applying policy is explicitly out of scope. Do not deploy route-mode networks for untrusted guests until this restriction is in place and verified. Do not attach these networks to a physical LAN.
+
+### Verification for this fix round
+
+```text
+python3 -m unittest discover -s tests -p 'test_terraform_libvirt.py' -v
+Ran 15 tests ... OK
+
+terraform -chdir=terraform/libvirt fmt -check -recursive
+Success!
+
+terraform -chdir=terraform/libvirt validate
+Success! The configuration is valid.
+
+python3 -m unittest discover -s tests -v
+Ran 37 tests ... OK
+```
+
+No apply/destroy, host changes, package installation, or physical-LAN attachment was performed. Finding 1 (runtime data-path proof) and the need for a host-managed policy remain open until operator-side deployment verification.
