@@ -7,7 +7,7 @@ import unittest
 
 
 PROJECT = Path(__file__).resolve().parents[1]
-ROOT = PROJECT / "terraform" / "libvirt"
+ROOT = PROJECT / "terraform"
 TERRAFORM = shutil.which("terraform")
 DEFAULT_CIDRS = {
     "management_subnet": "10.98.0.0/24",
@@ -33,6 +33,12 @@ def read(name):
 
 
 class TerraformLibvirtStaticTests(unittest.TestCase):
+    def test_libvirt_root_is_flattened_into_terraform_directory(self):
+        root = PROJECT / "terraform"
+        for name in ("main.tf", "outputs.tf", "variables.tf", "versions.tf", ".terraform.lock.hcl"):
+            with self.subTest(name=name):
+                self.assertTrue((root / name).is_file(), f"expected {name} in the terraform root")
+
     def setUp(self):
         self.main = read("main.tf")
         self.outputs = read("outputs.tf")

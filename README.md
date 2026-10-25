@@ -1,9 +1,11 @@
 # Local Patroni HA Lab
 
-A production-style PostgreSQL HA topology for an Ubuntu host, using Multipass
-VMs provisioned by Terraform and configured with Ansible. This phase builds the
-cluster and verifies its healthy baseline; fault-injection scenarios are
-intentionally deferred.
+A production-style PostgreSQL HA topology for an Ubuntu host, provisioned with
+Terraform and KVM/QEMU/libvirt and configured with Ansible. The lab has eight
+guests: three PostgreSQL 16/Patroni nodes, three etcd members, and two
+HAProxy/Keepalived load balancers. All guests share one physical host and are
+for learning and controlled failure testing, not performance benchmarking or
+physical-host high availability.
 
 ## Topology and resource budget
 
@@ -14,36 +16,43 @@ intentionally deferred.
 | HAProxy + Keepalived | 2 | 1 | 512 MiB |
 | **Total** | **8** | **8** | **7936 MiB** |
 
-The cluster uses a three-member etcd quorum, three Patroni-managed PostgreSQL
-nodes, and two client-routing nodes with a shared VIP. All guest resources are
-allocated locally; the single physical host remains a shared failure domain.
-These constrained VM sizes are suitable for learning cluster behavior, not for
-performance benchmarking.
+Terraform creates separate management, client, and three service-zone networks.
+The zone networks represent logical failure-test zones only; they do not provide
+physical or cloud availability-zone isolation. `lb1` and `lb2` share the client
+network. Keepalived's VIP stays on that network and is intended to be reachable
+from the host and lab guests, not exposed on the physical LAN.
 
-Ubuntu 24.04 LTS guests use PostgreSQL 16 and the Ubuntu Noble package stream
-for Patroni, etcd, HAProxy, and Keepalived. The Multipass provider is pinned in
-Terraform. The VMs use Multipass's default QEMU network; Terraform's current
-Multipass provider does not expose a per-instance network option.
+The Ubuntu 24.04 LTS cloud image is pinned to the official Noble build
+`20261017` by direct URL. Each guest uses a 10-GiB disk. Update the pinned image
+URL deliberately when refreshing the guest image.
 
-## Prerequisites
+## Host prerequisites
 
-- Ubuntu 24.04 host with Multipass 1.17 or newer.
-- Terraform 1.6 or newer.
-- Ansible Core 2.15 or newer, Python 3, and GNU Make.
-- An SSH key pair. The default is `~/.ssh/id_rsa` and `~/.ssh/id_rsa.pub`.
-- An unused VIP on the Multipass VM subnet. The current host's Multipass
-  `mpqemubrzone1` bridge is `10.97.0.0/24`; the sample uses `10.97.0.250`.
-  Confirm that address is excluded from DHCP and unused before deployment.
+Install and configure these manually; repository commands do not install host
+packages or change host settings:
 
-Install Terraform and Ansible using your preferred trusted package source.
-The project does not install host packages or alter global Multipass settings.
+- Ubuntu host with hardware-assisted KVM, QEMU, and libvirt.
+- Access to the configured libvirt URI (the example uses `qemu:///system`).
+- Terraform 1.6 or newer, Ansible Core 2.15 or newer, Python 3, and GNU Make.
+- `nft` and sufficient privilege to manage the lab's nftables table when
+  applying or destroying infrastructure.
+- `pg_isready` on the controller when running the client-VIP verification.
+- An SSH key pair; the defaults are `~/.ssh/id_rsa` and `~/.ssh/id_rsa.pub`.
+- Adequate host CPU, memory, and disk headroom beyond the guest allocation.
+
+The example networks use management `10.98.0.0/24`, client `10.99.0.0/24`, and
+service zones `10.101.0.0/24`, `10.102.0.0/24`, and `10.103.0.0/24`. Before
+applying, check these CIDRs and the VIP for overlap with host, LAN, VPN, and
+other libvirt networks, then adjust `terraform/terraform.tfvars` if necessary.
+Terraform checks overlap among the lab networks; checking against the rest of
+the host's network environment remains an operator responsibility.
 
 ## Configure
 
-1. Review `terraform/terraform.tfvars.example`. Copy it to
-   `terraform/terraform.tfvars` and adjust the VIP/subnet if needed.
+1. Review `terraform/terraform.tfvars.example`, copy it to
+   `terraform/terraform.tfvars`, and adjust network values if needed.
 2. Confirm the SSH key paths in that file.
-3. Create an encrypted Ansible variables file:
+3. Create and encrypt the Ansible vault file before deployment:
 
    ```sh
    cp ansible/group_vars/all/vault.yml.example ansible/group_vars/all/vault.yml
@@ -51,40 +60,45 @@ The project does not install host packages or alter global Multipass settings.
    ansible-vault encrypt ansible/group_vars/all/vault.yml
    ```
 
-   Ansible will prompt for the vault password during configuration. The local
-   vault file is gitignored; do not commit its password or plaintext contents.
+   The local vault file is gitignored. Do not commit its password or plaintext
+   contents.
 
-## Deploy and verify
+The Terraform root is `terraform/`. Its local state will be a **fresh**
+`terraform/terraform.tfstate`; no existing state, tfvars, or database data is
+restored, imported, or migrated. Terraform state and cloud-init artifacts stay
+local to the project. The provider cache is in the ignored `terraform/.terraform/`
+directory.
 
-From this directory:
+## Validate and deploy
 
 ```sh
+make fmt
+make test
 make validate
 make plan
 make up
 ```
 
-`make up` applies Terraform, creates a fresh Ansible inventory from Terraform
-outputs, configures services in dependency order, and runs baseline checks.
-It refuses to start if the encrypted vault file is missing. Terraform prompts
-before creating VMs. `make configure` can be rerun to
-converge guest configuration; `make verify` only checks current health.
+`make fmt`, `make test`, and `make validate` do not apply infrastructure, invoke
+the firewall helper, or require `nft`, `pg_isready`, or a running libvirt
+daemon. `make validate` initializes providers and runs Terraform validation and
+Ansible syntax checks. `make plan` displays the Terraform plan.
 
-The baseline checks confirm that the etcd endpoints are healthy, Patroni
-reports exactly one primary and two replicas, and the VIP accepts PostgreSQL
-connections. They do not stop services, reboot VMs, partition networks, or
-otherwise inject faults.
+`make up` requires the encrypted vault, applies Terraform, installs/replaces the
+lab-scoped nftables forwarding table, generates Ansible inventory, configures
+the cluster, and verifies its healthy baseline. The firewall helper allows
+traffic between configured peer service zones and drops other forwarded
+traffic entering or leaving those zone bridges. It manages only the
+`inet pg_ha_lab` table and does not change the host's global firewall policy.
+The explicit firewall operation may require elevated privileges. `make apply`
+provisions the VMs and applies the same firewall table without running Ansible;
+`make configure` and `make verify` can be run separately afterward.
 
-To remove this lab's VMs, run `make destroy`; Terraform asks for confirmation.
-This destroys the VMs and their local database data. Terraform state and
-cloud-init artifacts are local to this project directory.
+Verification confirms etcd health, exactly one Patroni primary and two
+replicas, and PostgreSQL reachability through the client VIP. It does not stop
+services, reboot VMs, partition networks, or otherwise inject faults.
 
-## Networking note
-
-Keepalived advertises the VIP on the VMs' Multipass network. Reserve the VIP
-outside the network's DHCP pool to prevent address collisions. The default
-value is specific to the Multipass bridge observed on the initial Ubuntu host;
-change `lab_subnet`, `vip_address`, and `vip_prefix` together if your bridge
-uses a different subnet. If gratuitous ARP/VRRP is blocked by the host network,
-deployment verification will fail rather than silently replacing the VIP
-design.
+To remove the deployment, run `make destroy`. Terraform asks for confirmation;
+destroying the guests removes their local database data. After a successful
+Terraform destroy, the target removes only the `inet pg_ha_lab` firewall table.
+Neither deployment nor teardown is part of validation.

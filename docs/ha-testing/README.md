@@ -7,7 +7,7 @@ executed.
 
 ## Architecture
 
-The lab creates eight Multipass VMs on one physical host:
+The lab creates eight KVM/libvirt VMs on one physical host:
 
 | Role | Members | Lab services |
 | --- | ---: | --- |
@@ -15,9 +15,17 @@ The lab creates eight Multipass VMs on one physical host:
 | DCS | `etcd1`–`etcd3` | Three-member etcd cluster |
 | Client routing | `lb1`–`lb2` | HAProxy and Keepalived VIP |
 
-Clients connect through the Keepalived virtual IP on the lab network. HAProxy
-checks Patroni's primary endpoint and sends PostgreSQL connections to the
-current primary. Patroni uses etcd for cluster coordination and leadership.
+Clients connect through the Keepalived virtual IP on a shared client libvirt
+network used by both load balancers. The PostgreSQL/Patroni and etcd traffic
+uses separate service-zone networks, while Ansible connects over a dedicated
+management network. HAProxy checks Patroni's primary endpoint and sends
+PostgreSQL connections to the current primary. Patroni uses etcd for cluster
+coordination and leadership.
+
+The three service zones are logical network partitions on one host, not
+independent physical or cloud failure domains. Host firewall filtering is
+managed only by explicit deployment/teardown targets and is scoped to the lab's
+`inet pg_ha_lab` table; it is not part of test, format, or validation commands.
 
 The VMs separate processes and guest operating systems, but they do **not**
 separate physical failure domains. A host power, kernel, hypervisor, or storage

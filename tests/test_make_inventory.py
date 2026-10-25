@@ -47,6 +47,70 @@ def valid_terraform_output():
 
 
 class MakeInventoryTests(unittest.TestCase):
+    def test_fmt_uses_terraform_root_without_multipass_or_host_tools(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            root = Path(temporary_directory)
+            shutil.copy(PROJECT / "Makefile", root / "Makefile")
+            fake_bin = root / "bin"
+            fake_bin.mkdir()
+            terraform_log = root / "terraform.log"
+            terraform = fake_bin / "terraform"
+            terraform.write_text(
+                "#!/bin/sh\n"
+                "printf '%s\\n' \"$*\" > \"$TF_LOG\"\n"
+                "printf '%s\\n' \"${MULTIPASS_REAL_BIN-unset}\" \"$PATH\" >> \"$TF_LOG\"\n"
+            )
+            terraform.chmod(0o755)
+
+            environment = os.environ.copy()
+            environment["PATH"] = str(fake_bin)
+            environment["TF_LOG"] = str(terraform_log)
+            environment.pop("MULTIPASS_REAL_BIN", None)
+            result = subprocess.run(
+                [shutil.which("make"), "fmt"],
+                cwd=root,
+                env=environment,
+                text=True,
+                capture_output=True,
+                check=False,
+            )
+
+            self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+            invocation, multipass_bin, command_path = terraform_log.read_text().splitlines()
+            self.assertEqual(invocation, "-chdir=terraform fmt -check -recursive")
+            self.assertEqual(multipass_bin, "unset")
+            self.assertNotIn("multipass-bin", command_path)
+
+    def test_check_tools_does_not_require_multipass(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            root = Path(temporary_directory)
+            shutil.copy(PROJECT / "Makefile", root / "Makefile")
+            fake_bin = root / "bin"
+            fake_bin.mkdir()
+            for command in ("terraform", "ansible-playbook", "ansible-vault"):
+                command_path = fake_bin / command
+                command_path.write_text("#!/bin/sh\nexit 0\n")
+                command_path.chmod(0o755)
+
+            result = subprocess.run(
+                [shutil.which("make"), "check-tools"],
+                cwd=root,
+                env={**os.environ, "PATH": str(fake_bin)},
+                text=True,
+                capture_output=True,
+                check=False,
+            )
+
+            self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+
+    def test_deployment_prerequisites_are_scoped_to_their_targets(self):
+        makefile = (PROJECT / "Makefile").read_text()
+        self.assertRegex(makefile, r"(?m)^apply:.*check-firewall-tools")
+        self.assertRegex(makefile, r"(?m)^destroy:.*check-firewall-tools")
+        self.assertRegex(makefile, r"(?m)^verify:.*check-verify-tools")
+        for target in ("fmt", "test", "validate"):
+            self.assertNotRegex(makefile, rf"(?m)^{target}:.*check-(?:firewall|verify)-tools")
+
     def test_up_refuses_to_apply_without_an_encrypted_vault(self):
         with tempfile.TemporaryDirectory() as temporary_directory:
             root = Path(temporary_directory)
@@ -54,7 +118,7 @@ class MakeInventoryTests(unittest.TestCase):
             fake_bin = root / "bin"
             fake_bin.mkdir()
             terraform_log = root / "terraform.log"
-            for command in ("multipass", "ansible-playbook", "ansible-vault"):
+            for command in ("terraform", "ansible-playbook", "ansible-vault"):
                 command_path = fake_bin / command
                 command_path.write_text("#!/bin/sh\nexit 0\n")
                 command_path.chmod(0o755)
@@ -93,7 +157,7 @@ class MakeInventoryTests(unittest.TestCase):
 
             fake_bin = root / "bin"
             fake_bin.mkdir()
-            for command in ("multipass", "ansible-playbook", "ansible-vault"):
+            for command in ("terraform", "ansible-playbook", "ansible-vault"):
                 command_path = fake_bin / command
                 command_path.write_text("#!/bin/sh\nexit 0\n")
                 command_path.chmod(0o755)

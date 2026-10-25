@@ -7,10 +7,16 @@ EXPECTED_IMAGE = (
     "https://cloud-images.ubuntu.com/releases/noble/release-20261017/"
     "ubuntu-24.04-server-cloudimg-amd64.img"
 )
+TERRAFORM_ROOT = PROJECT / "terraform"
+
+
 class TerraformImagePlanTests(unittest.TestCase):
+    def test_libvirt_configuration_is_in_the_repository_terraform_root(self):
+        self.assertTrue((TERRAFORM_ROOT / "main.tf").is_file(), "libvirt Terraform root should be terraform/")
+
     def test_database_vm_plan_uses_the_direct_canonical_image_url(self):
-        main = (PROJECT / "terraform" / "libvirt" / "main.tf").read_text()
-        self.assertIn(f'default     = "{EXPECTED_IMAGE}"', (PROJECT / "terraform" / "libvirt" / "variables.tf").read_text())
+        main = (TERRAFORM_ROOT / "main.tf").read_text()
+        self.assertIn(f'default     = "{EXPECTED_IMAGE}"', (TERRAFORM_ROOT / "variables.tf").read_text())
         self.assertIn("capacity = 10 * 1024 * 1024 * 1024", main)
 
 

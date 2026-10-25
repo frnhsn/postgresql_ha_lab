@@ -78,7 +78,7 @@ Use a real client probe through the VIP. PostgreSQL sessions do not migrate duri
 **Inject:** Probe VIP from each available guest/host-side network and temporarily filter one path.
 **Observe:** Route/ARP state and success rate by source network.
 **Assert:** Document which client paths reach the VIP and reject claims about unrepresented networks.
-**Single-host limit:** **Partial** — only the Multipass/host network is represented, not separate production client networks.
+**Single-host limit:** **Partial** — only the shared host-side libvirt client network is represented, not separate production client networks.
 
 ## HA-090 — No read-routing endpoint
 **Inject:** Exercise the documented client endpoint contract with read and write traffic; do not invent a replica endpoint.
