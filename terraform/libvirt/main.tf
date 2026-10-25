@@ -7,6 +7,12 @@ locals {
     zone-c     = { cidr = var.zone_c_subnet, id = 5, forwarding = "route" }
   }
 
+  zone_bridges = {
+    "zone-a" = "pg-ha-zone-a"
+    "zone-b" = "pg-ha-zone-b"
+    "zone-c" = "pg-ha-zone-c"
+  }
+
   nodes = {
     pg1   = { role = "database", zone = "zone-a", host_suffix = 11, cpus = 1, memory = 1536, client = false }
     pg2   = { role = "database", zone = "zone-b", host_suffix = 12, cpus = 1, memory = 1536, client = false }
@@ -86,6 +92,7 @@ resource "libvirt_network" "lab" {
   for_each = local.networks
   name     = "${var.cluster_name}-${each.key}"
   forward  = each.value.forwarding == "none" ? null : { mode = each.value.forwarding }
+  bridge   = contains(keys(local.zone_bridges), each.key) ? { name = local.zone_bridges[each.key] } : null
   ips      = [{ address = local.network_gateway[each.key], prefix = local.network_prefix[each.key] }]
 }
 

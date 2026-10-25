@@ -153,3 +153,67 @@ Ran 37 tests ... OK
 ```
 
 No apply/destroy, host changes, package installation, or physical-LAN attachment was performed. Finding 1 (runtime data-path proof) and the need for a host-managed policy remain open until operator-side deployment verification.
+
+## Follow-up fix round 2: lab-scoped nftables forwarding helper
+
+### RED
+
+Added `tests/test_libvirt_firewall.py` first, importing the planned pure `render_nftables()` function and testing exact directional peer accepts, drops for other traffic on zone bridges, validation, atomic/idempotent operations, CLI behavior, and fail-closed handling. Before creating the implementation, ran:
+
+```text
+python3 -m unittest discover -s tests -p 'test_libvirt_firewall.py' -v
+```
+
+Result: **1 test-module import error**, expected because `scripts.libvirt_firewall` did not exist (`ModuleNotFoundError`). Also added the stable bridge/export regression to `test_terraform_libvirt.py`; before Terraform changes:
+
+```text
+python3 -m unittest discover -s tests -p 'test_terraform_libvirt.py' -v
+```
+
+Result: **16 tests, FAILED (failures=1)** because stable service bridge names/export were absent.
+
+### GREEN implementation
+
+- Added executable `scripts/libvirt_firewall.py` with pure `render_nftables(terraform_output)` and explicit `apply <terraform-output.json>` / `remove` commands. It validates the exact zone set, strict non-overlapping IPv4 CIDRs, unique safe Linux bridge names, and emits six directed peer-zone bridge/CIDR accepts plus ingress/egress drops for the three lab zone bridges. An `inet` forward chain has `policy accept`; packets unrelated to those bridges are not changed by this table.
+- `apply` sends a single `nft -f -` batch beginning `destroy table inet pg_ha_lab`, followed by the complete table declaration. Nft processes this as one transaction; repeated apply replaces only this table without a gap. `remove` sends only `destroy table inet pg_ha_lab`, which is idempotent and cannot flush unrelated tables. Missing `nft`, invalid input, or nft failure returns nonzero; invalid input is rejected before subprocess execution.
+- Tests mock `shutil.which` and `subprocess.run` for CLI cases; no test runs the real nft binary. Pure rendering tests cover the generated policy. No helper command was executed outside these mocked tests.
+- Terraform assigns stable zone bridge names `pg-ha-zone-a`, `pg-ha-zone-b`, and `pg-ha-zone-c` and exports `zone_firewall_config` with bridge and service CIDR values for direct use with `terraform output -json`.
+- The existing management default route, peer-only service routes, and client isolation are explicitly tested.
+- No Makefile/README edits; Task 4 is to integrate invocation/teardown. No Terraform apply/destroy, host mutation, package installation, or physical-LAN attachment.
+
+Example explicit operator invocation for Task 4 integration:
+
+```text
+terraform -chdir=terraform/libvirt output -json > /tmp/pg-ha-terraform-output.json
+python3 scripts/libvirt_firewall.py apply /tmp/pg-ha-terraform-output.json
+python3 scripts/libvirt_firewall.py remove
+```
+
+### Verification
+
+```text
+python3 -m unittest discover -s tests -p 'test_libvirt_firewall.py' -v
+Ran 9 tests ... OK
+
+python3 -m unittest discover -s tests -p 'test_terraform_libvirt.py' -v
+Ran 16 tests ... OK
+
+python3 -m unittest discover -s tests -p 'test_terraform_image.py' -v
+Ran 1 test ... OK
+
+terraform -chdir=terraform/libvirt init -backend=false
+Terraform has been successfully initialized; reusing dmacvicar/libvirt v0.9.1.
+
+terraform -chdir=terraform/libvirt fmt -check -recursive
+Success!
+
+terraform -chdir=terraform/libvirt validate
+Success! The configuration is valid.
+
+python3 -m unittest discover -s tests -v
+Ran 47 tests ... OK
+```
+
+### Remaining operational concern
+
+Neither Terraform schema validation nor the pure renderer proves that the host's nftables/kernel accepts or enforces the generated rules, or that libvirt route networks forward both directions on this host. `destroy table` requires nftables/kernel support for nft's idempotent `destroy` operation (upstream nftables documents this from nftables 1.0.7 / Linux 6.3); unsupported systems fail the atomic batch rather than partially replacing the table. The operator must validate the host versions and review/run the explicit apply only after inspecting the rendered rules, then verify cross-zone and management paths. The helper's accept policy is intentionally not a host-wide policy change; existing later nft base chains may still deny allowed peer packets, and the chain drops any other forwarded packet entering or leaving these three named bridges.

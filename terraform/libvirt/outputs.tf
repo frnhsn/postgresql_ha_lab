@@ -42,3 +42,15 @@ output "resource_budget" {
 output "vip_address" {
   value = var.vip_address
 }
+
+output "zone_firewall_config" {
+  description = "Input for scripts/libvirt_firewall.py; stable host bridges and service CIDRs."
+  value = {
+    zones = {
+      for zone, bridge in local.zone_bridges : zone => {
+        bridge = bridge
+        cidr   = local.networks[zone].cidr
+      }
+    }
+  }
+}

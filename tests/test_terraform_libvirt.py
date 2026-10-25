@@ -119,6 +119,15 @@ class TerraformLibvirtStaticTests(unittest.TestCase):
             r'forward\s*=\s*each\.value\.forwarding\s*==\s*"none"\s*\?\s*null\s*:',
         )
 
+    def test_zone_bridges_are_stable_and_exported_for_firewall_input(self):
+        for zone in ("zone-a", "zone-b", "zone-c"):
+            bridge = f"pg-ha-{zone}"
+            self.assertIn(f'"{zone}" = "{bridge}"', self.main)
+        self.assertRegex(self.main, r'bridge\s*=\s*contains\(keys\(local\.zone_bridges\), each\.key\)')
+        self.assertIn('bridge = bridge', self.outputs)
+        self.assertIn('output "zone_firewall_config"', self.outputs)
+        self.assertIn("zones =", self.outputs)
+
     def test_outputs_match_task1_inventory_contract(self):
         for key in (
             "ansible_host",
