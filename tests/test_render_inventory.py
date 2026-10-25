@@ -202,6 +202,18 @@ class RenderInventoryTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "vip_prefix must be an integer from 1 to 32"):
                     render_inventory(output)
 
+    def test_rejects_unhashable_zone_value_with_clean_error(self):
+        output = terraform_output()
+        output["ansible_inventory"]["value"]["all"]["children"]["database"]["hosts"]["pg1"]["zone"] = []
+        with self.assertRaisesRegex(ValueError, "pg1 has invalid zone"):
+            render_inventory(output)
+
+    def test_rejects_non_dict_group_container_with_clean_error(self):
+        output = terraform_output()
+        output["ansible_inventory"]["value"]["all"]["children"]["etcd"] = ["etcd1", "etcd2", "etcd3"]
+        with self.assertRaisesRegex(ValueError, "etcd must contain 3 hosts"):
+            render_inventory(output)
+
     def test_rejects_malformed_zone_subnets_and_cluster_name(self):
         output = terraform_output()
         output["ansible_inventory"]["value"]["all"]["vars"]["zone_subnets"]["zone-a"] = "not-a-cidr"

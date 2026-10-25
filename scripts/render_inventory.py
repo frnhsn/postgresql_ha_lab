@@ -58,7 +58,8 @@ def render_inventory(terraform_outputs: dict[str, Any]) -> dict[str, Any]:
 
     seen_addresses: set[str] = set()
     for group_name, expected_count in EXPECTED_GROUP_COUNTS.items():
-        hosts = groups[group_name].get("hosts")
+        group = groups[group_name]
+        hosts = group.get("hosts") if isinstance(group, dict) else None
         if not isinstance(hosts, dict) or len(hosts) != expected_count:
             raise ValueError(f"{group_name} must contain {expected_count} hosts")
 
@@ -85,7 +86,7 @@ def render_inventory(terraform_outputs: dict[str, Any]) -> dict[str, Any]:
                 if not isinstance(hostvars.get(key), str) or not hostvars[key].strip():
                     raise ValueError(f"{hostname} is missing {key}")
             zone = hostvars.get("zone")
-            if zone not in zone_subnets:
+            if not isinstance(zone, str) or zone not in zone_subnets:
                 raise ValueError(f"{hostname} has invalid zone: {zone!r}")
             if parsed_service not in zone_subnets[zone]:
                 raise ValueError(f"{hostname} service_ip is outside zone subnet: {service_ip}")
