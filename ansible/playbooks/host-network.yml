@@ -1,0 +1,9 @@
+---
+- name: Remove the lab host-router configuration after teardown
+  hosts: localhost
+  connection: local
+  become: true
+  vars:
+    lab_router_state: absent
+  roles:
+    - host_router

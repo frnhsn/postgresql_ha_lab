@@ -3,6 +3,7 @@ from pathlib import Path
 import unittest
 
 from jinja2 import Environment, StrictUndefined
+import yaml
 
 
 PROJECT = Path(__file__).resolve().parents[1]
@@ -13,51 +14,51 @@ class AnsibleTemplateTests(unittest.TestCase):
     def setUp(self):
         self.hosts = {
             "pg1": {
-                "ansible_host": "192.0.2.11",
+                "ansible_host": "198.51.100.11",
                 "service_ip": "198.51.100.11",
                 "client_ip": "203.0.113.11",
                 "client_interface": "client0",
             },
             "pg2": {
-                "ansible_host": "192.0.2.12",
+                "ansible_host": "198.51.100.12",
                 "service_ip": "198.51.100.12",
                 "client_ip": "203.0.113.12",
                 "client_interface": "client0",
             },
             "pg3": {
-                "ansible_host": "192.0.2.13",
+                "ansible_host": "198.51.100.13",
                 "service_ip": "198.51.100.13",
                 "client_ip": "203.0.113.13",
                 "client_interface": "client0",
             },
             "etcd1": {
-                "ansible_host": "192.0.2.21",
+                "ansible_host": "198.51.100.21",
                 "service_ip": "198.51.100.21",
                 "client_ip": "203.0.113.21",
                 "client_interface": "client0",
             },
             "etcd2": {
-                "ansible_host": "192.0.2.22",
+                "ansible_host": "198.51.100.22",
                 "service_ip": "198.51.100.22",
                 "client_ip": "203.0.113.22",
                 "client_interface": "client0",
             },
             "etcd3": {
-                "ansible_host": "192.0.2.23",
+                "ansible_host": "198.51.100.23",
                 "service_ip": "198.51.100.23",
                 "client_ip": "203.0.113.23",
                 "client_interface": "client0",
             },
             "lb1": {
-                "ansible_host": "192.0.2.31",
+                "ansible_host": "203.0.113.11",
                 "service_ip": "198.51.100.31",
-                "client_ip": "203.0.113.31",
+                "client_ip": "203.0.113.11",
                 "client_interface": "client0",
             },
             "lb2": {
-                "ansible_host": "192.0.2.32",
+                "ansible_host": "203.0.113.12",
                 "service_ip": "198.51.100.32",
-                "client_ip": "203.0.113.32",
+                "client_ip": "203.0.113.12",
                 "client_interface": "client0",
             },
         }
@@ -71,6 +72,26 @@ class AnsibleTemplateTests(unittest.TestCase):
             "zone-b": "10.10.2.0/24",
             "zone-c": "10.10.3.0/24",
         }
+        for name, host in self.hosts.items():
+            if name.startswith("lb"):
+                gateway = "203.0.113.1"
+                interface = "client0"
+                destinations = list(self.zone_subnets.values())
+            else:
+                zone = "zone-a" if name.endswith("1") else "zone-b" if name.endswith("2") else "zone-c"
+                gateway = "198.51.100.1"
+                interface = "service0"
+                destinations = [
+                    subnet for other_zone, subnet in self.zone_subnets.items()
+                    if other_zone != zone
+                ] + ["203.0.113.0/24"]
+                host["zone"] = zone
+            host["network_interface"] = interface
+            host["network_gateway"] = gateway
+            host["network_prefix"] = 24
+            host["routes"] = [
+                {"to": destination, "via": gateway} for destination in destinations
+            ] + [{"to": "0.0.0.0/0", "via": gateway}]
         self.context = {
             **self.hosts["pg1"],
             "inventory_hostname": "etcd1",
@@ -98,7 +119,7 @@ class AnsibleTemplateTests(unittest.TestCase):
             "patroni_superuser": "postgres",
             "vault_postgres_superuser_password": "render-test-superuser-secret",
             "haproxy_frontend_port": 5432,
-            "vip_address": "203.0.113.250",
+            "vip_address": "203.0.113.10",
             "vip_prefix": 24,
         }
         self.env = Environment(undefined=StrictUndefined)
@@ -152,7 +173,7 @@ class AnsibleTemplateTests(unittest.TestCase):
         self.assertNotIn("192.0.2.", rendered)
         self.assertNotIn("203.0.113.", rendered)
 
-    def test_keepalived_vrrp_and_vip_use_only_client_addresses_and_interface(self):
+    def test_keepalived_uses_multicast_vrrp_on_the_only_nic_and_client_vip(self):
         rendered = self.render(
             "roles/load_balancer/templates/keepalived.conf.j2",
             inventory_hostname="lb1",
@@ -160,9 +181,12 @@ class AnsibleTemplateTests(unittest.TestCase):
         )
 
         self.assertIn("interface client0", rendered)
-        self.assertIn("unicast_src_ip 203.0.113.31", rendered)
-        self.assertIn("203.0.113.32", rendered)
-        self.assertIn("203.0.113.250/24 dev client0", rendered)
+        self.assertIn("vrrp_version 2", rendered)
+        self.assertIn("virtual_router_id 51", rendered)
+        self.assertIn("advert_int 1", rendered)
+        self.assertIn("203.0.113.10/24 dev client0", rendered)
+        self.assertNotIn("unicast_src_ip", rendered)
+        self.assertNotIn("unicast_peer", rendered)
         self.assertNotIn("192.0.2.", rendered)
         self.assertNotIn("198.51.100.", rendered)
 
@@ -181,6 +205,101 @@ class AnsibleTemplateTests(unittest.TestCase):
 
         self.assertIn("patroni_cluster_name:", shared_vars)
         self.assertIn("{{ cluster_name }}", shared_vars)
+
+    def test_playbooks_load_shared_vars_and_load_vault_vars_at_runtime(self):
+        for playbook_name in ("site.yml", "verify.yml"):
+            plays = yaml.safe_load((ANSIBLE / "playbooks" / playbook_name).read_text())
+            with self.subTest(playbook=playbook_name):
+                self.assertTrue(plays)
+                for play in plays:
+                    if play.get("hosts") != "localhost":
+                        self.assertEqual(play.get("vars_files"), ["../group_vars/all.yml"])
+
+        site_plays = yaml.safe_load((ANSIBLE / "playbooks" / "site.yml").read_text())
+        vault_loaders = [
+            task
+            for play in site_plays
+            for task in play.get("pre_tasks", [])
+            if task.get("ansible.builtin.include_vars", {}).get("file") == "../group_vars/all/vault.yml"
+        ]
+        self.assertEqual(len(vault_loaders), 2)
+        self.assertTrue(all(task.get("no_log") is True for task in vault_loaders))
+
+    def test_cloud_init_only_bootstraps_ssh_and_ansible_installs_guest_agent(self):
+        cloud_init = yaml.safe_load((PROJECT / "terraform/cloud-init.yaml.tftpl").read_text())
+        self.assertNotIn("package_update", cloud_init)
+        self.assertNotIn("packages", cloud_init)
+        self.assertNotIn("runcmd", cloud_init)
+        self.assertTrue(cloud_init["users"][0]["ssh_authorized_keys"])
+
+        common_tasks = yaml.safe_load((ANSIBLE / "roles/common/tasks/main.yml").read_text())
+        package_task = next(task for task in common_tasks if "ansible.builtin.apt" in task)
+        self.assertIn("qemu-guest-agent", package_task["ansible.builtin.apt"]["name"])
+        agent_task = next(
+            task for task in common_tasks
+            if task.get("ansible.builtin.systemd", {}).get("name") == "qemu-guest-agent"
+        )
+        self.assertTrue(agent_task["ansible.builtin.systemd"]["enabled"])
+        self.assertEqual(agent_task["ansible.builtin.systemd"]["state"], "started")
+
+    def test_site_enables_host_routing_before_guest_configuration(self):
+        plays = yaml.safe_load((ANSIBLE / "playbooks/site.yml").read_text())
+        host_play_indexes = [index for index, play in enumerate(plays) if play.get("hosts") == "localhost"]
+        self.assertEqual(len(host_play_indexes), 1)
+        host_index = host_play_indexes[0]
+        self.assertGreater(host_index, 0, "credential validation must precede host changes")
+        self.assertIn("host_router", plays[host_index]["roles"])
+        self.assertLess(host_index, next(index for index, play in enumerate(plays) if play.get("hosts") == "all"))
+        network_index = next(
+            index for index, play in enumerate(plays)
+            if "guest_network" in play.get("roles", [])
+        )
+        common_index = next(
+            index for index, play in enumerate(plays)
+            if "common" in play.get("roles", [])
+        )
+        self.assertLess(host_index, network_index)
+        self.assertLess(network_index, common_index)
+
+    def test_guest_netplan_uses_the_surviving_interface_static_ip_and_routes(self):
+        backend = self.render(
+            "roles/guest_network/templates/netplan.yaml.j2",
+            inventory_hostname="pg1",
+            **self.hosts["pg1"],
+        )
+        self.assertIn("service0:", backend)
+        self.assertIn("198.51.100.11/24", backend)
+        self.assertIn("10.10.2.0/24", backend)
+        self.assertIn("10.10.3.0/24", backend)
+        self.assertIn("203.0.113.0/24", backend)
+        self.assertIn("0.0.0.0/0", backend)
+        self.assertNotIn("mgmt0", backend)
+        backend_config = yaml.safe_load(backend)["network"]["ethernets"]["service0"]
+        self.assertEqual(backend_config["addresses"], ["198.51.100.11/24"])
+        self.assertEqual(backend_config["routes"][-1], {"to": "0.0.0.0/0", "via": "198.51.100.1"})
+
+        load_balancer = self.render(
+            "roles/guest_network/templates/netplan.yaml.j2",
+            inventory_hostname="lb1",
+            **self.hosts["lb1"],
+        )
+        self.assertIn("client0:", load_balancer)
+        self.assertIn("203.0.113.11/24", load_balancer)
+        for subnet in self.zone_subnets.values():
+            self.assertIn(subnet, load_balancer)
+        lb_config = yaml.safe_load(load_balancer)["network"]["ethernets"]["client0"]
+        self.assertEqual(lb_config["addresses"], ["203.0.113.11/24"])
+        self.assertEqual(len(lb_config["routes"]), 4)
+
+    def test_host_router_teardown_removes_only_its_owned_sysctl_dropin(self):
+        playbook = ANSIBLE / "playbooks/host-network.yml"
+        self.assertTrue(playbook.is_file())
+        plays = yaml.safe_load(playbook.read_text())
+        self.assertEqual(len(plays), 1)
+        self.assertEqual(plays[0]["hosts"], "localhost")
+        self.assertEqual(plays[0]["connection"], "local")
+        self.assertIn("host_router", plays[0]["roles"])
+        self.assertEqual(plays[0]["vars"]["lab_router_state"], "absent")
 
 
 if __name__ == "__main__":

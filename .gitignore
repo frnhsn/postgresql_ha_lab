@@ -1,10 +1,13 @@
 .terraform/
 terraform/terraform.tfstate
 terraform/terraform.tfstate.backup
+terraform/.terraform.tfstate.lock.info
 terraform/terraform.tfvars
 ansible/inventory/generated.json
 ansible/inventory/generated.json.tmp
 ansible/group_vars/all/vault.yml
+ansible/group_vars/all/vault.yml.bak
 ansible/.vault_pass
 __pycache__/
 *.py[cod]
+.superpowers/

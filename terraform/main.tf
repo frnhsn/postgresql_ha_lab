@@ -1,27 +1,27 @@
 locals {
   networks = {
-    management = { cidr = var.management_subnet, id = 1, forwarding = "nat" }
-    client     = { cidr = var.client_subnet, id = 2, forwarding = "none" }
-    zone-a     = { cidr = var.zone_a_subnet, id = 3, forwarding = "route" }
-    zone-b     = { cidr = var.zone_b_subnet, id = 4, forwarding = "route" }
-    zone-c     = { cidr = var.zone_c_subnet, id = 5, forwarding = "route" }
+    client = { cidr = var.client_subnet, id = 2, forwarding = "route" }
+    zone-a = { cidr = var.zone_a_subnet, id = 3, forwarding = "route" }
+    zone-b = { cidr = var.zone_b_subnet, id = 4, forwarding = "route" }
+    zone-c = { cidr = var.zone_c_subnet, id = 5, forwarding = "route" }
   }
 
-  zone_bridges = {
+  network_bridges = {
+    client   = "pg-ha-client"
     "zone-a" = "pg-ha-zone-a"
     "zone-b" = "pg-ha-zone-b"
     "zone-c" = "pg-ha-zone-c"
   }
 
   nodes = {
-    pg1   = { role = "database", zone = "zone-a", host_suffix = 11, cpus = 1, memory = 1536, client = false }
-    pg2   = { role = "database", zone = "zone-b", host_suffix = 12, cpus = 1, memory = 1536, client = false }
-    pg3   = { role = "database", zone = "zone-c", host_suffix = 13, cpus = 1, memory = 1536, client = false }
-    etcd1 = { role = "etcd", zone = "zone-a", host_suffix = 21, cpus = 1, memory = 768, client = false }
-    etcd2 = { role = "etcd", zone = "zone-b", host_suffix = 22, cpus = 1, memory = 768, client = false }
-    etcd3 = { role = "etcd", zone = "zone-c", host_suffix = 23, cpus = 1, memory = 768, client = false }
-    lb1   = { role = "load_balancers", zone = "zone-a", host_suffix = 31, client_suffix = 11, cpus = 1, memory = 512, client = true }
-    lb2   = { role = "load_balancers", zone = "zone-b", host_suffix = 32, client_suffix = 12, cpus = 1, memory = 512, client = true }
+    pg1   = { role = "database", zone = "zone-a", host_suffix = 11, client_suffix = null, cpus = 1, memory = 1536 }
+    pg2   = { role = "database", zone = "zone-b", host_suffix = 12, client_suffix = null, cpus = 1, memory = 1536 }
+    pg3   = { role = "database", zone = "zone-c", host_suffix = 13, client_suffix = null, cpus = 1, memory = 1536 }
+    etcd1 = { role = "etcd", zone = "zone-a", host_suffix = 21, client_suffix = null, cpus = 1, memory = 768 }
+    etcd2 = { role = "etcd", zone = "zone-b", host_suffix = 22, client_suffix = null, cpus = 1, memory = 768 }
+    etcd3 = { role = "etcd", zone = "zone-c", host_suffix = 23, client_suffix = null, cpus = 1, memory = 768 }
+    lb1   = { role = "load_balancers", zone = "client", host_suffix = 0, client_suffix = 11, cpus = 1, memory = 512 }
+    lb2   = { role = "load_balancers", zone = "client", host_suffix = 0, client_suffix = 12, cpus = 1, memory = 512 }
   }
 
   total_vcpus      = sum([for node in values(local.nodes) : node.cpus])
@@ -29,6 +29,8 @@ locals {
 
   network_prefix  = { for name, net in local.networks : name => tonumber(split("/", net.cidr)[1]) }
   network_gateway = { for name, net in local.networks : name => cidrhost(net.cidr, 1) }
+  node_network    = { for name, node in local.nodes : name => node.role == "load_balancers" ? "client" : node.zone }
+  node_interface  = { for name, node in local.nodes : name => node.role == "load_balancers" ? "client0" : "service0" }
   network_first = {
     for name, net in local.networks : name => sum([for i, octet in split(".", cidrhost(cidrsubnet(net.cidr, 0, 0), 0)) : tonumber(octet) * pow(256, 3 - i)])
   }
@@ -43,18 +45,27 @@ locals {
 
   vip_number           = sum([for i, octet in split(".", var.vip_address) : tonumber(octet) * pow(256, 3 - i)])
   vip_in_client_subnet = local.vip_number >= local.network_first["client"] && local.vip_number <= local.network_last["client"]
-  management_ip        = { for name, node in local.nodes : name => cidrhost(local.networks["management"].cidr, node.host_suffix) }
-  service_ip           = { for name, node in local.nodes : name => cidrhost(local.networks[node.zone].cidr, node.host_suffix) }
-  client_ip            = { for name, node in local.nodes : name => cidrhost(local.networks["client"].cidr, node.client_suffix) if node.client }
+  service_ip           = { for name, node in local.nodes : name => cidrhost(local.networks[node.zone].cidr, node.host_suffix) if node.role != "load_balancers" }
+  client_ip            = { for name, node in local.nodes : name => cidrhost(local.networks["client"].cidr, node.client_suffix) if node.role == "load_balancers" }
+  node_ip              = { for name, node in local.nodes : name => node.role == "load_balancers" ? local.client_ip[name] : local.service_ip[name] }
+  node_routes = {
+    for name, node in local.nodes : name => node.role == "load_balancers" ?
+    [for zone in ["zone-a", "zone-b", "zone-c"] : local.networks[zone].cidr] :
+    concat(
+      [for zone in ["zone-a", "zone-b", "zone-c"] : local.networks[zone].cidr if zone != node.zone],
+      [local.networks["client"].cidr],
+    )
+  }
 
-  vip_is_guest_address = contains(concat(values(local.management_ip), values(local.service_ip), values(local.client_ip)), var.vip_address)
+  vip_is_guest_address = contains(concat(values(local.service_ip), values(local.client_ip)), var.vip_address)
 
   mac = {
-    for name, node in local.nodes : name => {
-      management = format("52:54:00:%02x:%02x:01", local.networks["management"].id, node.host_suffix)
-      service    = format("52:54:00:%02x:%02x:02", local.networks[node.zone].id, node.host_suffix)
-      client     = node.client ? format("52:54:00:%02x:%02x:03", local.networks["client"].id, node.client_suffix) : null
-    }
+    for name, node in local.nodes : name => format(
+      "52:54:00:%02x:%02x:%02x",
+      local.networks[local.node_network[name]].id,
+      node.role == "load_balancers" ? node.client_suffix : node.host_suffix,
+      node.role == "load_balancers" ? 3 : 2,
+    )
   }
 }
 
@@ -89,20 +100,43 @@ resource "terraform_data" "topology_guard" {
 }
 
 resource "libvirt_network" "lab" {
-  for_each = local.networks
-  name     = "${var.cluster_name}-${each.key}"
-  forward  = each.value.forwarding == "none" ? null : { mode = each.value.forwarding }
-  bridge   = contains(keys(local.zone_bridges), each.key) ? { name = local.zone_bridges[each.key] } : null
-  ips      = [{ address = local.network_gateway[each.key], prefix = local.network_prefix[each.key] }]
+  for_each  = local.networks
+  name      = each.key == "client" ? "${var.cluster_name}-client-routed" : "${var.cluster_name}-${each.key}"
+  autostart = true
+  forward   = { mode = each.value.forwarding }
+  bridge    = { name = local.network_bridges[each.key] }
+  ips       = [{ address = local.network_gateway[each.key], prefix = local.network_prefix[each.key] }]
+
+  lifecycle {
+    create_before_destroy = true
+  }
+}
+
+resource "libvirt_pool" "lab" {
+  name = "${var.cluster_name}-images"
+  type = "dir"
+  target = {
+    path = var.libvirt_image_dir
+  }
+}
+
+resource "libvirt_volume" "ubuntu_base" {
+  name   = "${var.cluster_name}-ubuntu-base.qcow2"
+  pool   = libvirt_pool.lab.name
+  target = { format = { type = "qcow2" } }
+  create = { content = { url = var.ubuntu_image } }
 }
 
 resource "libvirt_volume" "disk" {
   for_each = local.nodes
   name     = "${var.cluster_name}-${each.key}.qcow2"
-  pool     = "default"
+  pool     = libvirt_pool.lab.name
   capacity = 10 * 1024 * 1024 * 1024
   target   = { format = { type = "qcow2" } }
-  create   = { content = { url = var.ubuntu_image } }
+  backing_store = {
+    path   = libvirt_volume.ubuntu_base.path
+    format = { type = "qcow2" }
+  }
 }
 
 resource "libvirt_cloudinit_disk" "config" {
@@ -110,55 +144,53 @@ resource "libvirt_cloudinit_disk" "config" {
   name      = "${var.cluster_name}-${each.key}-cloudinit.iso"
   meta_data = yamlencode({ instance-id = each.key, local-hostname = each.key })
   user_data = templatefile("${path.module}/cloud-init.yaml.tftpl", { ssh_public_key = trimspace(file(pathexpand(var.ssh_public_key_file))) })
-  network_config = yamlencode({ version = 2, ethernets = merge(
-    {
-      mgmt0 = {
-        match       = { macaddress = local.mac[each.key].management }
-        set-name    = "mgmt0"
-        dhcp4       = false
-        addresses   = ["${local.management_ip[each.key]}/${local.network_prefix["management"]}"]
-        routes      = [{ to = "default", via = local.network_gateway["management"] }]
-        nameservers = { addresses = [local.network_gateway["management"]] }
-      }
-      service0 = {
-        match     = { macaddress = local.mac[each.key].service }
-        set-name  = "service0"
-        dhcp4     = false
-        addresses = ["${local.service_ip[each.key]}/${local.network_prefix[each.value.zone]}"]
-        routes = [
-          for zone, network in local.networks : {
-            to  = network.cidr
-            via = local.network_gateway[each.value.zone]
-          }
-          if startswith(zone, "zone-") && zone != each.value.zone
-        ]
-      }
-    },
-    each.value.client ? {
-      client0 = {
-        match     = { macaddress = local.mac[each.key].client }
-        set-name  = "client0"
-        dhcp4     = false
-        addresses = ["${local.client_ip[each.key]}/${local.network_prefix["client"]}"]
-      }
-    } : {}
-  ) })
+  network_config = yamlencode({ version = 2, ethernets = {
+    (local.node_interface[each.key]) = {
+      match       = { macaddress = local.mac[each.key] }
+      set-name    = local.node_interface[each.key]
+      dhcp4       = false
+      addresses   = ["${local.node_ip[each.key]}/${local.network_prefix[local.node_network[each.key]]}"]
+      nameservers = { addresses = [local.network_gateway[local.node_network[each.key]]] }
+    }
+  } })
 }
 
 resource "libvirt_domain" "node" {
-  for_each = local.nodes
-  name     = "${var.cluster_name}-${each.key}"
-  type     = "kvm"
-  memory   = each.value.memory * 1024
-  vcpu     = each.value.cpus
+  for_each  = local.nodes
+  name      = "${var.cluster_name}-${each.key}"
+  type      = "kvm"
+  os        = { type = "hvm" }
+  memory    = each.value.memory * 1024
+  vcpu      = each.value.cpus
+  running   = true
+  autostart = true
   devices = {
+    serials = [{
+      source = { pty = { path = "" } }
+      target = {
+        type = "isa-serial"
+        port = 0
+      }
+    }]
+
+    consoles = [{
+      target = {
+        type = "serial"
+        port = 0
+      }
+    }]
+
+    channels = [{
+      source = { unix = { mode = "bind" } }
+      target = { virt_io = { name = "org.qemu.guest_agent.0" } }
+    }]
+
     disks = [
-      { device = "disk", source = { volume = { pool = "default", volume = libvirt_volume.disk[each.key].name } }, target = { dev = "vda", bus = "virtio" } },
+      { device = "disk", source = { volume = { pool = libvirt_pool.lab.name, volume = libvirt_volume.disk[each.key].name } }, target = { dev = "vda", bus = "virtio" } },
       { device = "cdrom", source = { file = { file = libvirt_cloudinit_disk.config[each.key].path } }, target = { dev = "sda", bus = "sata" } },
     ]
-    interfaces = concat([
-      { model = { type = "virtio" }, source = { network = { network = libvirt_network.lab["management"].name } }, mac = { address = local.mac[each.key].management } },
-      { model = { type = "virtio" }, source = { network = { network = libvirt_network.lab[each.value.zone].name } }, mac = { address = local.mac[each.key].service } },
-    ], each.value.client ? [{ model = { type = "virtio" }, source = { network = { network = libvirt_network.lab["client"].name } }, mac = { address = local.mac[each.key].client } }] : [])
+    interfaces = [
+      { model = { type = "virtio" }, source = { network = { network = libvirt_network.lab[local.node_network[each.key]].name } }, mac = { address = local.mac[each.key] } },
+    ]
   }
 }

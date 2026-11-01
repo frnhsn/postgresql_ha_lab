@@ -1,0 +1,15 @@
+network:
+  version: 2
+  ethernets:
+    {{ network_interface }}:
+      dhcp4: false
+      addresses:
+        - "{{ ansible_host }}/{{ network_prefix }}"
+      routes:
+{% for route in routes %}
+        - to: {{ route.to }}
+          via: {{ route.via }}
+{% endfor %}
+      nameservers:
+        addresses:
+          - {{ network_gateway }}

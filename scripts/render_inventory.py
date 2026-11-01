@@ -29,7 +29,6 @@ def render_inventory(terraform_outputs: dict[str, Any]) -> dict[str, Any]:
 
     try:
         inventory_vars = inventory["all"]["vars"]
-        management_subnet = ipaddress.ip_network(inventory_vars["management_subnet"], strict=False)
         client_subnet = ipaddress.ip_network(inventory_vars["client_subnet"], strict=False)
         zone_subnets = {
             zone: ipaddress.ip_network(cidr, strict=False)
@@ -39,9 +38,9 @@ def render_inventory(terraform_outputs: dict[str, Any]) -> dict[str, Any]:
         vip_prefix = inventory_vars["vip_prefix"]
         cluster_name = inventory_vars["cluster_name"]
     except (KeyError, TypeError, ValueError, AttributeError) as exc:
-        raise ValueError("inventory must define management_subnet, client_subnet, zone_subnets, vip_address, vip_prefix, and cluster_name") from exc
-    if management_subnet.version != 4 or client_subnet.version != 4 or vip_address.version != 4:
-        raise ValueError("management_subnet, client_subnet, and vip_address must use IPv4")
+        raise ValueError("inventory must define client_subnet, zone_subnets, vip_address, vip_prefix, and cluster_name") from exc
+    if client_subnet.version != 4 or vip_address.version != 4:
+        raise ValueError("client_subnet and vip_address must use IPv4")
     if set(zone_subnets) != APPROVED_ZONES:
         raise ValueError("zone_subnets must define exactly zone-a, zone-b, zone-c")
     if any(network.version != 4 for network in zone_subnets.values()):
@@ -49,7 +48,7 @@ def render_inventory(terraform_outputs: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(vip_prefix, int) or isinstance(vip_prefix, bool) or not 1 <= vip_prefix <= 32:
         raise ValueError("vip_prefix must be an integer from 1 to 32")
 
-    named_networks = [("management_subnet", management_subnet), ("client_subnet", client_subnet)]
+    named_networks = [("client_subnet", client_subnet)]
     named_networks.extend(sorted(zone_subnets.items()))
     for index, (left_name, left_network) in enumerate(named_networks):
         for right_name, right_network in named_networks[index + 1:]:
@@ -66,35 +65,112 @@ def render_inventory(terraform_outputs: dict[str, Any]) -> dict[str, Any]:
         for hostname, hostvars in hosts.items():
             if not isinstance(hostvars, dict):
                 raise ValueError(f"{hostname} has invalid host variables")
-            for key in ("ansible_host", "service_ip"):
-                ip_value = hostvars.get(key)
-                if not isinstance(ip_value, str):
-                    raise ValueError(f"{hostname} is missing {key}")
-                try:
-                    parsed_ip = ipaddress.ip_address(ip_value)
-                except (ValueError, TypeError) as exc:
-                    raise ValueError(f"{hostname} has invalid {key}: {ip_value!r}") from exc
-                if parsed_ip.version != 4:
-                    raise ValueError(f"{hostname} has invalid {key}: {ip_value!r}")
-            address = hostvars["ansible_host"]
-            parsed_address = ipaddress.ip_address(address)
-            service_ip = hostvars["service_ip"]
-            parsed_service = ipaddress.ip_address(service_ip)
-            if parsed_address not in management_subnet:
-                raise ValueError(f"{hostname} ansible_host is outside management_subnet: {address}")
             for key in ("ansible_user", "ansible_ssh_private_key_file"):
                 if not isinstance(hostvars.get(key), str) or not hostvars[key].strip():
                     raise ValueError(f"{hostname} is missing {key}")
-            zone = hostvars.get("zone")
-            if not isinstance(zone, str) or zone not in zone_subnets:
-                raise ValueError(f"{hostname} has invalid zone: {zone!r}")
-            if parsed_service not in zone_subnets[zone]:
-                raise ValueError(f"{hostname} service_ip is outside zone subnet: {service_ip}")
+
+            address = hostvars.get("ansible_host")
+            if not isinstance(address, str):
+                raise ValueError(f"{hostname} is missing ansible_host")
+            try:
+                parsed_address = ipaddress.ip_address(address)
+            except (ValueError, TypeError) as exc:
+                raise ValueError(f"{hostname} has invalid ansible_host: {address!r}") from exc
+            if parsed_address.version != 4:
+                raise ValueError(f"{hostname} has invalid ansible_host: {address!r}")
+
+            if group_name in ("database", "etcd"):
+                service_ip = hostvars.get("service_ip")
+                if not isinstance(service_ip, str):
+                    raise ValueError(f"{hostname} is missing service_ip")
+                try:
+                    parsed_service = ipaddress.ip_address(service_ip)
+                except (ValueError, TypeError) as exc:
+                    raise ValueError(f"{hostname} has invalid service_ip: {service_ip!r}") from exc
+                if parsed_service.version != 4:
+                    raise ValueError(f"{hostname} has invalid service_ip: {service_ip!r}")
+                zone = hostvars.get("zone")
+                if not isinstance(zone, str) or zone not in zone_subnets:
+                    raise ValueError(f"{hostname} has invalid zone: {zone!r}")
+                if parsed_service not in zone_subnets[zone]:
+                    raise ValueError(f"{hostname} service_ip is outside zone subnet: {service_ip}")
+                if address != service_ip:
+                    raise ValueError(f"{hostname} ansible_host must match service_ip")
+                guest_network = zone_subnets[zone]
+                expected_interface = "service0"
+            else:
+                if hostvars.get("service_ip") is not None or hostvars.get("zone") is not None:
+                    raise ValueError(f"{hostname} must not have a service_ip or backend zone")
+                guest_network = client_subnet
+                expected_interface = "client0"
+
+            if hostvars.get("network_interface") != expected_interface:
+                if not isinstance(hostvars.get("network_interface"), str):
+                    raise ValueError(f"{hostname} is missing network_interface")
+                raise ValueError(f"{hostname} network_interface must be {expected_interface}")
+
+            network_gateway = hostvars.get("network_gateway")
+            if not isinstance(network_gateway, str):
+                raise ValueError(f"{hostname} is missing network_gateway")
+            try:
+                parsed_gateway = ipaddress.ip_address(network_gateway)
+            except (ValueError, TypeError) as exc:
+                raise ValueError(f"{hostname} has invalid network_gateway: {network_gateway!r}") from exc
+            if parsed_gateway.version != 4 or parsed_gateway != guest_network.network_address + 1:
+                raise ValueError(f"{hostname} network_gateway must be the host gateway for its subnet")
+
+            network_prefix = hostvars.get("network_prefix")
+            if (
+                not isinstance(network_prefix, int)
+                or isinstance(network_prefix, bool)
+                or network_prefix != guest_network.prefixlen
+            ):
+                raise ValueError(f"{hostname} network_prefix must match its subnet")
+
+            routes = hostvars.get("routes")
+            if not isinstance(routes, list):
+                raise ValueError(f"{hostname} routes must include the default route")
+            route_destinations: set[str] = set()
+            for route in routes:
+                if not isinstance(route, dict) or not isinstance(route.get("to"), str):
+                    raise ValueError(f"{hostname} has an invalid route")
+                try:
+                    destination = ipaddress.ip_network(route["to"], strict=False)
+                    via = ipaddress.ip_address(route.get("via"))
+                except (ValueError, TypeError) as exc:
+                    raise ValueError(f"{hostname} has an invalid route") from exc
+                if destination.version != 4 or via.version != 4:
+                    raise ValueError(f"{hostname} routes must use IPv4")
+                if str(via) != network_gateway:
+                    raise ValueError(f"{hostname} route gateway must match network_gateway")
+                destination_text = str(destination)
+                if destination_text in route_destinations:
+                    raise ValueError(f"{hostname} has duplicate route destination: {destination_text}")
+                route_destinations.add(destination_text)
+
+            expected_destinations = {"0.0.0.0/0"}
+            if group_name == "load_balancers":
+                expected_destinations.update(str(network) for network in zone_subnets.values())
+            else:
+                expected_destinations.update(
+                    str(network) for zone, network in zone_subnets.items() if zone != hostvars["zone"]
+                )
+                expected_destinations.add(str(client_subnet))
+            if route_destinations != expected_destinations:
+                missing = expected_destinations - route_destinations
+                extra = route_destinations - expected_destinations
+                if missing:
+                    required = next((zone for zone, network in zone_subnets.items() if str(network) in missing), None)
+                    if required:
+                        raise ValueError(f"{hostname} routes must include {required}")
+                    raise ValueError(f"{hostname} routes must include the default route or client subnet")
+                raise ValueError(f"{hostname} has unexpected route destinations: {sorted(extra)}")
+
             if group_name == "load_balancers":
                 if not isinstance(hostvars.get("client_ip"), str) or not hostvars["client_ip"].strip():
                     raise ValueError(f"{hostname} is missing client_ip")
-                if not isinstance(hostvars.get("client_interface"), str) or not hostvars["client_interface"].strip():
-                    raise ValueError(f"{hostname} is missing client_interface")
+                if hostvars.get("client_interface") != "client0":
+                    raise ValueError(f"{hostname} client_interface must be client0")
                 client_ip = hostvars["client_ip"]
                 try:
                     parsed_client = ipaddress.ip_address(client_ip)
@@ -104,14 +180,12 @@ def render_inventory(terraform_outputs: dict[str, Any]) -> dict[str, Any]:
                     raise ValueError(f"{hostname} has invalid client_ip: {client_ip!r}")
                 if parsed_client not in client_subnet:
                     raise ValueError(f"{hostname} client_ip is outside client_subnet: {client_ip}")
-            for ip_text in (address, service_ip):
-                if ip_text in seen_addresses:
-                    raise ValueError(f"duplicate address in inventory: {ip_text}")
-                seen_addresses.add(ip_text)
-            if group_name == "load_balancers" and client_ip in seen_addresses:
-                raise ValueError(f"duplicate address in inventory: {client_ip}")
-            if group_name == "load_balancers":
-                seen_addresses.add(client_ip)
+                if address != client_ip:
+                    raise ValueError(f"{hostname} ansible_host must match client_ip")
+
+            if address in seen_addresses:
+                raise ValueError(f"duplicate address in inventory: {address}")
+            seen_addresses.add(address)
 
     if vip_address not in client_subnet:
         raise ValueError("VIP must be inside client_subnet")

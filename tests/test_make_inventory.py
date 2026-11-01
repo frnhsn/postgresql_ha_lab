@@ -13,30 +13,22 @@ PROJECT = Path(__file__).resolve().parents[1]
 def valid_terraform_output():
     children = {}
     for group, members in {
-        "database": {"pg1": ("10.97.0.11", "10.10.1.11", "zone-a"), "pg2": ("10.97.0.12", "10.10.2.12", "zone-b"), "pg3": ("10.97.0.13", "10.10.3.13", "zone-c")},
-        "etcd": {"etcd1": ("10.97.0.21", "10.10.1.21", "zone-a"), "etcd2": ("10.97.0.22", "10.10.2.22", "zone-b"), "etcd3": ("10.97.0.23", "10.10.3.23", "zone-c")},
-        "load_balancers": {"lb1": ("10.97.0.31", "10.10.1.31", "zone-a"), "lb2": ("10.97.0.32", "10.10.2.32", "zone-b")},
+        "database": {"pg1": ("10.101.0.11", "zone-a"), "pg2": ("10.102.0.12", "zone-b"), "pg3": ("10.103.0.13", "zone-c")},
+        "etcd": {"etcd1": ("10.101.0.21", "zone-a"), "etcd2": ("10.102.0.22", "zone-b"), "etcd3": ("10.103.0.23", "zone-c")},
+        "load_balancers": {"lb1": ("10.99.0.11", "client"), "lb2": ("10.99.0.12", "client")},
     }.items():
         children[group] = {
             "hosts": {
-                hostname: {
-                    "ansible_host": management,
-                    "service_ip": service,
-                    "zone": zone,
-                    "ansible_user": "ubuntu",
-                    "ansible_ssh_private_key_file": "/tmp/id_rsa",
-                    **({"client_ip": f"10.20.0.{40 + index}", "client_interface": "eth1"} if group == "load_balancers" else {}),
-                }
-                for index, (hostname, (management, service, zone)) in enumerate(members.items(), start=1)
+                hostname: _inventory_hostvars(group, address, zone)
+                for hostname, (address, zone) in members.items()
             }
         }
     inventory = {
         "all": {
             "vars": {
-                "management_subnet": "10.97.0.0/24",
-                "client_subnet": "10.20.0.0/24",
-                "zone_subnets": {"zone-a": "10.10.1.0/24", "zone-b": "10.10.2.0/24", "zone-c": "10.10.3.0/24"},
-                "vip_address": "10.20.0.250",
+                "client_subnet": "10.99.0.0/24",
+                "zone_subnets": {"zone-a": "10.101.0.0/24", "zone-b": "10.102.0.0/24", "zone-c": "10.103.0.0/24"},
+                "vip_address": "10.99.0.10",
                 "vip_prefix": 24,
                 "cluster_name": "pg-ha",
             },
@@ -46,7 +38,43 @@ def valid_terraform_output():
     return {"ansible_inventory": {"value": inventory}}
 
 
+def _inventory_hostvars(group, address, zone):
+    zone_subnets = {
+        "zone-a": "10.101.0.0/24",
+        "zone-b": "10.102.0.0/24",
+        "zone-c": "10.103.0.0/24",
+    }
+    network_gateway = "10.99.0.1" if group == "load_balancers" else zone_subnets[zone].replace("0/24", "1")
+    destinations = list(zone_subnets.values()) if group == "load_balancers" else [
+        subnet for other_zone, subnet in zone_subnets.items() if other_zone != zone
+    ] + ["10.99.0.0/24"]
+    routes = [{"to": destination, "via": network_gateway} for destination in destinations]
+    routes.append({"to": "0.0.0.0/0", "via": network_gateway})
+    hostvars = {
+        "ansible_host": address,
+        "ansible_user": "ubuntu",
+        "ansible_ssh_private_key_file": "/tmp/id_rsa",
+        "network_interface": "client0" if group == "load_balancers" else "service0",
+        "network_gateway": network_gateway,
+        "network_prefix": 24,
+        "routes": routes,
+    }
+    if group == "load_balancers":
+        hostvars.update(client_ip=address, client_interface="client0")
+    else:
+        hostvars.update(service_ip=address, zone=zone)
+    return hostvars
+
+
 class MakeInventoryTests(unittest.TestCase):
+    def test_vault_backup_is_ignored_by_git(self):
+        result = subprocess.run(
+            ["git", "check-ignore", "-q", "ansible/group_vars/all/vault.yml.bak"],
+            cwd=PROJECT,
+            check=False,
+        )
+        self.assertEqual(result.returncode, 0, "the local vault backup must not be tracked")
+
     def test_fmt_uses_terraform_root_without_multipass_or_host_tools(self):
         with tempfile.TemporaryDirectory() as temporary_directory:
             root = Path(temporary_directory)
@@ -110,6 +138,145 @@ class MakeInventoryTests(unittest.TestCase):
         self.assertRegex(makefile, r"(?m)^verify:.*check-verify-tools")
         for target in ("fmt", "test", "validate"):
             self.assertNotRegex(makefile, rf"(?m)^{target}:.*check-(?:firewall|verify)-tools")
+
+    def test_apply_starts_defined_inactive_networks_before_terraform(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            root = Path(temporary_directory)
+            shutil.copy(PROJECT / "Makefile", root / "Makefile")
+            scripts = root / "scripts"
+            scripts.mkdir()
+            shutil.copy(PROJECT / "scripts/libvirt_firewall.py", scripts / "libvirt_firewall.py")
+
+            fake_bin = root / "bin"
+            fake_bin.mkdir()
+            terraform_log = root / "terraform.log"
+            sudo_log = root / "sudo.log"
+            nft_log = root / "nft.log"
+            virsh_log = root / "virsh.log"
+            event_log = root / "events.log"
+            output_file = root / "terraform-output.json"
+            output_file.write_text(json.dumps({
+                "zone_firewall_config": {
+                    "value": {
+                    "zones": {
+                            "zone-a": {"bridge": "pg-ha-zone-a", "cidr": "10.101.0.0/24"},
+                            "zone-b": {"bridge": "pg-ha-zone-b", "cidr": "10.102.0.0/24"},
+                            "zone-c": {"bridge": "pg-ha-zone-c", "cidr": "10.103.0.0/24"},
+                        }
+                    ,
+                    "client": {"bridge": "pg-ha-client", "cidr": "10.99.0.0/24"}
+                    }
+                }
+            }))
+
+            commands = {
+                "terraform": (
+                    "#!/bin/sh\n"
+                    "printf '%s\\n' \"$*\" >> \"$TF_LOG\"\n"
+                    "printf 'terraform %s\\n' \"$*\" >> \"$EVENT_LOG\"\n"
+                    "case \" $* \" in\n"
+                    "  *' console -no-color '*)\n"
+                    "    expression=$(cat)\n"
+                    "    case \"$expression\" in\n"
+                    "      var.cluster_name) printf '%s\\n' '\"qa\"' ;;\n"
+                    "      var.libvirt_uri) printf '%s\\n' '\"test:///system\"' ;;\n"
+                    "      *) exit 2 ;;\n"
+                    "    esac ;;\n"
+                    "  *' output -json '*) cat \"$TF_OUTPUT\" ;;\n"
+                    "esac\n"
+                ),
+                "ansible-playbook": (
+                    "#!/bin/sh\n"
+                    "printf '%s\\n' \"$*\" >> \"$ANSIBLE_LOG\"\n"
+                    "printf 'ansible-playbook %s\\n' \"$*\" >> \"$EVENT_LOG\"\n"
+                    "exit 0\n"
+                ),
+                "ansible-vault": "#!/bin/sh\nexit 0\n",
+                "sudo": (
+                    "#!/bin/sh\n"
+                    "printf '%s\\n' \"$*\" >> \"$SUDO_LOG\"\n"
+                    "printf 'sudo %s\\n' \"$*\" >> \"$EVENT_LOG\"\n"
+                    "if [ \"$1\" = '-v' ]; then exit 0; fi\n"
+                    "exec \"$@\"\n"
+                ),
+                "nft": (
+                    "#!/bin/sh\n"
+                    "printf '%s\\n' \"$*\" >> \"$NFT_LOG\"\n"
+                    "cat >/dev/null\n"
+                ),
+                "virsh": (
+                    "#!/bin/sh\n"
+                    "printf '%s\\n' \"$*\" >> \"$VIRSH_LOG\"\n"
+                    "printf 'virsh %s\\n' \"$*\" >> \"$EVENT_LOG\"\n"
+                    "case \" $* \" in\n"
+                    "  *' net-list --all --name '*) printf '%s\\n' qa-client-routed qa-zone-a qa-zone-b unrelated-management ;;\n"
+                    "  *' net-list --name '*) printf '%s\\n' qa-zone-a unrelated-management ;;\n"
+                    "  *' net-start '*) exit 0 ;;\n"
+                    "  *) exit 2 ;;\n"
+                    "esac\n"
+                ),
+            }
+            for name, contents in commands.items():
+                command_path = fake_bin / name
+                command_path.write_text(contents)
+                command_path.chmod(0o755)
+
+            environment = {
+                **os.environ,
+                "PATH": f"{fake_bin}:/usr/bin:/bin",
+                "TF_LOG": str(terraform_log),
+                "TF_OUTPUT": str(output_file),
+                "SUDO_LOG": str(sudo_log),
+                "NFT_LOG": str(nft_log),
+                "VIRSH_LOG": str(virsh_log),
+                "EVENT_LOG": str(event_log),
+                "ANSIBLE_LOG": str(root / "ansible.log"),
+            }
+            apply_result = subprocess.run(
+                ["make", "apply"], cwd=root, env=environment,
+                text=True, capture_output=True, check=False,
+            )
+            self.assertEqual(apply_result.returncode, 0, apply_result.stdout + apply_result.stderr)
+
+            destroy_result = subprocess.run(
+                ["make", "destroy"], cwd=root, env=environment,
+                text=True, capture_output=True, check=False,
+            )
+            self.assertEqual(destroy_result.returncode, 0, destroy_result.stdout + destroy_result.stderr)
+
+            terraform_invocations = terraform_log.read_text().splitlines()
+            var_file = str(root / "terraform/terraform.tfvars")
+            self.assertIn(f"-chdir=terraform apply -var-file={var_file}", terraform_invocations)
+            self.assertIn(f"-chdir=terraform destroy -var-file={var_file}", terraform_invocations)
+            self.assertTrue(sudo_log.exists(), "firewall helper must be invoked through sudo")
+            sudo_invocations = sudo_log.read_text().splitlines()
+            self.assertEqual(len(sudo_invocations), 4)
+            self.assertEqual(sudo_invocations[0], "-v")
+            self.assertIn("python3 scripts/libvirt_firewall.py apply", sudo_invocations[1])
+            self.assertEqual(sudo_invocations[2], "-v")
+            self.assertEqual(sudo_invocations[3], "python3 scripts/libvirt_firewall.py remove")
+            events = event_log.read_text().splitlines()
+            self.assertLess(events.index("sudo -v"), events.index(f"terraform -chdir=terraform apply -var-file={var_file}"))
+            self.assertLess(events.index("sudo -v", 1), events.index(f"terraform -chdir=terraform destroy -var-file={var_file}"))
+            cleanup_events = [event for event in events if event.startswith("ansible-playbook ")]
+            self.assertEqual(len(cleanup_events), 1, "destroy should remove the host router drop-in")
+            cleanup = cleanup_events[0]
+            self.assertIn("host-network.yml", cleanup)
+            self.assertIn("lab_router_state=absent", cleanup)
+            self.assertLess(events.index(f"terraform -chdir=terraform destroy -var-file={var_file}"), events.index(cleanup))
+            self.assertEqual(nft_log.read_text().splitlines(), ["-f -", "-f -"])
+            self.assertTrue(virsh_log.exists(), "apply should inspect existing libvirt networks")
+            virsh_invocations = virsh_log.read_text().splitlines()
+            self.assertEqual(virsh_invocations[0], "-c test:///system net-list --all --name")
+            self.assertEqual(virsh_invocations[1], "-c test:///system net-list --name")
+            self.assertEqual(
+                virsh_invocations[2:],
+                ["-c test:///system net-start qa-client-routed", "-c test:///system net-start qa-zone-b"],
+            )
+            self.assertLess(
+                events.index("virsh -c test:///system net-start qa-client-routed"),
+                events.index(f"terraform -chdir=terraform apply -var-file={var_file}"),
+            )
 
     def test_up_refuses_to_apply_without_an_encrypted_vault(self):
         with tempfile.TemporaryDirectory() as temporary_directory:

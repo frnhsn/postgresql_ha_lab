@@ -14,15 +14,10 @@ vrrp_script check_haproxy {
 vrrp_instance VI_POSTGRES {
     state BACKUP
     interface {{ client_interface }}
+    vrrp_version 2
     virtual_router_id 51
     priority {{ 150 if inventory_hostname == groups['load_balancers'][0] else 100 }}
     advert_int 1
-    unicast_src_ip {{ client_ip }}
-    unicast_peer {
-{% for member in groups['load_balancers'] if member != inventory_hostname %}
-        {{ hostvars[member].client_ip }}
-{% endfor %}
-    }
     virtual_ipaddress {
         {{ vip_address }}/{{ vip_prefix }} dev {{ client_interface }}
     }

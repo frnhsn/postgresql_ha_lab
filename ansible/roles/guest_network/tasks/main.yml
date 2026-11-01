@@ -1,0 +1,18 @@
+---
+- name: Persist the single-NIC guest addresses and routes
+  ansible.builtin.template:
+    src: netplan.yaml.j2
+    dest: /etc/netplan/50-cloud-init.yaml
+    owner: root
+    group: root
+    mode: "0600"
+  register: guest_netplan
+
+- name: Validate generated Netplan configuration
+  ansible.builtin.command: netplan generate
+  when: guest_netplan.changed
+  changed_when: false
+
+- name: Apply generated Netplan configuration
+  ansible.builtin.command: netplan apply
+  when: guest_netplan.changed

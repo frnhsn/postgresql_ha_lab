@@ -1,0 +1,3 @@
+---
+lab_router_state: present
+lab_router_sysctl_file: /etc/sysctl.d/90-pg-ha-lab-router.conf

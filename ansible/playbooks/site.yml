@@ -2,6 +2,14 @@
 - name: Validate required local credentials before changing guests
   hosts: database
   gather_facts: false
+  vars_files:
+    - ../group_vars/all.yml
+  pre_tasks:
+    - name: Load encrypted database credentials
+      ansible.builtin.include_vars:
+        file: ../group_vars/all/vault.yml
+      no_log: true
+      run_once: true
   tasks:
     - name: Require encrypted database credentials
       ansible.builtin.assert:
@@ -19,26 +27,54 @@
       no_log: true
       run_once: true
 
+- name: Configure host routing for the lab networks
+  hosts: localhost
+  connection: local
+  become: true
+  roles:
+    - host_router
+
+- name: Converge guest interfaces and static routes
+  hosts: all
+  become: true
+  vars_files:
+    - ../group_vars/all.yml
+  roles:
+    - guest_network
+
 - name: Prepare all cluster guests
   hosts: all
   become: true
+  vars_files:
+    - ../group_vars/all.yml
   roles:
     - common
 
 - name: Configure the etcd distributed configuration store
   hosts: etcd
   become: true
+  vars_files:
+    - ../group_vars/all.yml
   roles:
     - etcd
 
 - name: Configure the Patroni PostgreSQL cluster
   hosts: database
   become: true
+  vars_files:
+    - ../group_vars/all.yml
+  pre_tasks:
+    - name: Load encrypted database credentials
+      ansible.builtin.include_vars:
+        file: ../group_vars/all/vault.yml
+      no_log: true
   roles:
     - postgresql_patroni
 
 - name: Configure client routing and the virtual IP
   hosts: load_balancers
   become: true
+  vars_files:
+    - ../group_vars/all.yml
   roles:
     - load_balancer

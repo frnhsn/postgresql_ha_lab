@@ -28,15 +28,6 @@ variable "ssh_private_key_file" {
   default     = "~/.ssh/id_rsa"
 }
 
-variable "management_subnet" {
-  type    = string
-  default = "10.98.0.0/24"
-  validation {
-    condition     = can(cidrnetmask(var.management_subnet))
-    error_message = "management_subnet must be a valid IPv4 CIDR."
-  }
-}
-
 variable "client_subnet" {
   type    = string
   default = "10.99.0.0/24"
@@ -76,9 +67,15 @@ variable "zone_c_subnet" {
 variable "vip_address" {
   type        = string
   description = "Keepalived VIP on client_subnet; must not equal a guest address."
-  default     = "10.99.0.250"
+  default     = "10.99.0.10"
   validation {
     condition     = can(cidrhost("${var.vip_address}/32", 0))
     error_message = "vip_address must be a valid IPv4 address."
   }
+}
+
+variable "libvirt_image_dir" {
+  description = "Directory for PostgreSQL HA VM images"
+  type        = string
+  default     = "/mnt/vm-storage/pg-ha"
 }

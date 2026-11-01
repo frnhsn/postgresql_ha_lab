@@ -16,54 +16,76 @@ from typing import Any
 
 TABLE_NAME = "pg_ha_lab"
 ZONE_NAMES = ("zone-a", "zone-b", "zone-c")
+CLIENT_NAME = "client"
 BRIDGE_NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,14}\Z")
 
 
-def _zone_config(terraform_output: dict[str, Any]) -> dict[str, dict[str, str]]:
+def _network_config(terraform_output: dict[str, Any]) -> dict[str, dict[str, dict[str, str]]]:
     try:
-        zones = terraform_output["zone_firewall_config"]["value"]["zones"]
+        firewall = terraform_output["zone_firewall_config"]["value"]
+        client = firewall[CLIENT_NAME]
+        zones = firewall["zones"]
     except (KeyError, TypeError) as exc:
-        raise ValueError("Terraform output must contain zone_firewall_config.value.zones") from exc
+        raise ValueError("Terraform output must contain client and zones in zone_firewall_config.value") from exc
     if not isinstance(zones, dict) or set(zones) != set(ZONE_NAMES):
         raise ValueError("zone_firewall_config must define exactly zone-a, zone-b, and zone-c")
 
-    validated: dict[str, dict[str, str]] = {}
-    networks: list[ipaddress.IPv4Network] = []
+    validated: dict[str, dict[str, dict[str, str]]] = {CLIENT_NAME: {}, "zones": {}}
+    networks: list[tuple[str, ipaddress.IPv4Network]] = []
     bridges: set[str] = set()
-    for zone in ZONE_NAMES:
-        item = zones[zone]
+    for name, item in [(CLIENT_NAME, client), *[(zone, zones[zone]) for zone in ZONE_NAMES]]:
         if not isinstance(item, dict):
-            raise ValueError(f"{zone} must contain bridge and cidr strings")
+            raise ValueError(f"{name} must contain bridge and cidr strings")
         bridge = item.get("bridge")
         cidr = item.get("cidr")
         if not isinstance(bridge, str) or not BRIDGE_NAME.fullmatch(bridge):
-            raise ValueError(f"{zone} bridge must be a valid Linux interface name (1-15 safe characters)")
+            raise ValueError(f"{name} bridge must be a valid Linux interface name (1-15 safe characters)")
         if bridge in bridges:
-            raise ValueError(f"duplicate zone bridge name: {bridge}")
+            raise ValueError(f"duplicate lab bridge name: {bridge}")
         if not isinstance(cidr, str):
-            raise ValueError(f"{zone} cidr must be a string IPv4 network")
+            raise ValueError(f"{name} cidr must be a string IPv4 network")
         try:
             network = ipaddress.ip_network(cidr, strict=True)
         except ValueError as exc:
-            raise ValueError(f"{zone} cidr is invalid: {cidr!r}") from exc
+            raise ValueError(f"{name} cidr is invalid: {cidr!r}") from exc
         if not isinstance(network, ipaddress.IPv4Network):
-            raise ValueError(f"{zone} cidr must be IPv4")
-        if any(network.overlaps(other) for other in networks):
-            raise ValueError(f"{zone} cidr overlaps another zone network")
-        networks.append(network)
+            raise ValueError(f"{name} cidr must be IPv4")
+        for other_name, other in networks:
+            if network.overlaps(other):
+                raise ValueError(f"{name} cidr overlaps {other_name}")
+        networks.append((name, network))
         bridges.add(bridge)
-        validated[zone] = {"bridge": bridge, "cidr": str(network)}
+        item_config = {"bridge": bridge, "cidr": str(network)}
+        if name == CLIENT_NAME:
+            validated[CLIENT_NAME] = item_config
+        else:
+            validated["zones"][name] = item_config
     return validated
 
 
 def render_nftables(terraform_output: dict[str, Any]) -> str:
-    """Return one atomic nft batch allowing only directed peer-zone traffic."""
-    zones = _zone_config(terraform_output)
+    """Return an atomic, lab-scoped routing, egress, and NAT nft batch."""
+    config = _network_config(terraform_output)
+    client = config[CLIENT_NAME]
+    zones = config["zones"]
+    bridges = [client["bridge"], *(zones[zone]["bridge"] for zone in ZONE_NAMES)]
+    cidrs = [client["cidr"], *(zones[zone]["cidr"] for zone in ZONE_NAMES)]
     lines = [
         f"destroy table inet {TABLE_NAME}",
         f"table inet {TABLE_NAME} {{",
+        "  set lab_bridges {",
+        "    type ifname",
+        "    elements = { " + ", ".join(json.dumps(bridge) for bridge in bridges) + " }",
+        "  }",
+        "  set lab_cidrs {",
+        "    type ipv4_addr",
+        "    flags interval",
+        "    elements = { " + ", ".join(cidrs) + " }",
+        "  }",
         "  chain forward {",
         "    type filter hook forward priority filter; policy accept;",
+        "    iifname @lab_bridges ct state established,related accept",
+        "    oifname @lab_bridges ct state established,related accept",
     ]
     for source in ZONE_NAMES:
         for destination in ZONE_NAMES:
@@ -79,12 +101,28 @@ def render_nftables(terraform_output: dict[str, Any]) -> str:
                 )
             )
     for zone in ZONE_NAMES:
-        bridge = json.dumps(zones[zone]["bridge"])
-        lines.append(f"    iifname {bridge} drop")
-    for zone in ZONE_NAMES:
-        bridge = json.dumps(zones[zone]["bridge"])
-        lines.append(f"    oifname {bridge} drop")
-    lines.extend(("  }", "}", ""))
+        lines.append(
+            '    iifname {client_bridge} oifname {zone_bridge} ip saddr {client_cidr} '
+            'ip daddr {zone_cidr} tcp dport {{ 5432, 8008, 2379 }} counter accept'.format(
+                client_bridge=json.dumps(client["bridge"]),
+                zone_bridge=json.dumps(zones[zone]["bridge"]),
+                client_cidr=client["cidr"],
+                zone_cidr=zones[zone]["cidr"],
+            )
+        )
+    lines.extend((
+        "    iifname @lab_bridges oifname != @lab_bridges ip saddr @lab_cidrs udp dport { 53, 123 } counter accept",
+        "    iifname @lab_bridges oifname != @lab_bridges ip saddr @lab_cidrs tcp dport { 53, 80, 443 } counter accept",
+        "    iifname @lab_bridges drop",
+        "    oifname @lab_bridges drop",
+        "  }",
+        "  chain postrouting {",
+        "    type nat hook postrouting priority srcnat; policy accept;",
+        "    ip saddr @lab_cidrs oifname != @lab_bridges counter masquerade",
+        "  }",
+        "}",
+        "",
+    ))
     return "\n".join(lines)
 
 
