@@ -14,32 +14,44 @@ locals {
   }
 
   nodes = {
-    pg1   = { role = "database", zone = "zone-a", host_suffix = 11, client_suffix = null, cpus = 1, memory = 1536 }
-    pg2   = { role = "database", zone = "zone-b", host_suffix = 12, client_suffix = null, cpus = 1, memory = 1536 }
-    pg3   = { role = "database", zone = "zone-c", host_suffix = 13, client_suffix = null, cpus = 1, memory = 1536 }
-    etcd1 = { role = "etcd", zone = "zone-a", host_suffix = 21, client_suffix = null, cpus = 1, memory = 768 }
-    etcd2 = { role = "etcd", zone = "zone-b", host_suffix = 22, client_suffix = null, cpus = 1, memory = 768 }
-    etcd3 = { role = "etcd", zone = "zone-c", host_suffix = 23, client_suffix = null, cpus = 1, memory = 768 }
-    lb1   = { role = "load_balancers", zone = "client", host_suffix = 0, client_suffix = 11, cpus = 1, memory = 512 }
-    lb2   = { role = "load_balancers", zone = "client", host_suffix = 0, client_suffix = 12, cpus = 1, memory = 512 }
+    pg1   = { role = "database", zone = "zone-a", host_suffix = 11, client_suffix = null, management_suffix = 11, cpus = 1, memory = 1536 }
+    pg2   = { role = "database", zone = "zone-b", host_suffix = 12, client_suffix = null, management_suffix = 12, cpus = 1, memory = 1536 }
+    pg3   = { role = "database", zone = "zone-c", host_suffix = 13, client_suffix = null, management_suffix = 13, cpus = 1, memory = 1536 }
+    etcd1 = { role = "etcd", zone = "zone-a", host_suffix = 21, client_suffix = null, management_suffix = 21, cpus = 1, memory = 768 }
+    etcd2 = { role = "etcd", zone = "zone-b", host_suffix = 22, client_suffix = null, management_suffix = 22, cpus = 1, memory = 768 }
+    etcd3 = { role = "etcd", zone = "zone-c", host_suffix = 23, client_suffix = null, management_suffix = 23, cpus = 1, memory = 768 }
+    lb1   = { role = "load_balancers", zone = "client", host_suffix = 0, client_suffix = 11, management_suffix = 31, cpus = 1, memory = 512 }
+    lb2   = { role = "load_balancers", zone = "client", host_suffix = 0, client_suffix = 12, management_suffix = 32, cpus = 1, memory = 512 }
   }
 
   total_vcpus      = sum([for node in values(local.nodes) : node.cpus])
   total_memory_mib = sum([for node in values(local.nodes) : node.memory])
 
-  network_prefix  = { for name, net in local.networks : name => tonumber(split("/", net.cidr)[1]) }
-  network_gateway = { for name, net in local.networks : name => cidrhost(net.cidr, 1) }
-  node_network    = { for name, node in local.nodes : name => node.role == "load_balancers" ? "client" : node.zone }
-  node_interface  = { for name, node in local.nodes : name => node.role == "load_balancers" ? "client0" : "service0" }
+  network_prefix     = { for name, net in local.networks : name => tonumber(split("/", net.cidr)[1]) }
+  network_gateway    = { for name, net in local.networks : name => cidrhost(net.cidr, 1) }
+  management_gateway = cidrhost(var.management_subnet, 1)
+  node_network       = { for name, node in local.nodes : name => node.role == "load_balancers" ? "client" : node.zone }
+  node_interface     = { for name, node in local.nodes : name => node.role == "load_balancers" ? "client0" : "service0" }
   network_first = {
     for name, net in local.networks : name => sum([for i, octet in split(".", cidrhost(cidrsubnet(net.cidr, 0, 0), 0)) : tonumber(octet) * pow(256, 3 - i)])
   }
   network_last = { for name, net in local.networks : name => local.network_first[name] + pow(2, 32 - local.network_prefix[name]) - 1 }
 
+  overlap_network_cidrs = merge({ for name, net in local.networks : name => net.cidr }, { management = var.management_subnet })
+  overlap_network_prefix = {
+    for name, cidr in local.overlap_network_cidrs : name => tonumber(split("/", cidr)[1])
+  }
+  overlap_network_first = {
+    for name, cidr in local.overlap_network_cidrs : name => sum([for i, octet in split(".", cidrhost(cidrsubnet(cidr, 0, 0), 0)) : tonumber(octet) * pow(256, 3 - i)])
+  }
+  overlap_network_last = {
+    for name, cidr in local.overlap_network_cidrs : name => local.overlap_network_first[name] + pow(2, 32 - local.overlap_network_prefix[name]) - 1
+  }
+
   overlapping_networks = flatten([
-    for a in keys(local.networks) : [
-      for b in keys(local.networks) : "${a}/${b}"
-      if a != b && local.network_first[a] <= local.network_last[b] && local.network_first[b] <= local.network_last[a]
+    for a in keys(local.overlap_network_cidrs) : [
+      for b in keys(local.overlap_network_cidrs) : "${a}/${b}"
+      if a != b && local.overlap_network_first[a] <= local.overlap_network_last[b] && local.overlap_network_first[b] <= local.overlap_network_last[a]
     ]
   ])
 
@@ -47,6 +59,7 @@ locals {
   vip_in_client_subnet = local.vip_number >= local.network_first["client"] && local.vip_number <= local.network_last["client"]
   service_ip           = { for name, node in local.nodes : name => cidrhost(local.networks[node.zone].cidr, node.host_suffix) if node.role != "load_balancers" }
   client_ip            = { for name, node in local.nodes : name => cidrhost(local.networks["client"].cidr, node.client_suffix) if node.role == "load_balancers" }
+  management_ip        = { for name, node in local.nodes : name => cidrhost(var.management_subnet, node.management_suffix) }
   node_ip              = { for name, node in local.nodes : name => node.role == "load_balancers" ? local.client_ip[name] : local.service_ip[name] }
   node_routes = {
     for name, node in local.nodes : name => node.role == "load_balancers" ?
@@ -66,6 +79,9 @@ locals {
       node.role == "load_balancers" ? node.client_suffix : node.host_suffix,
       node.role == "load_balancers" ? 3 : 2,
     )
+  }
+  management_mac = {
+    for name, node in local.nodes : name => format("52:54:00:01:00:%02x", node.management_suffix)
   }
 }
 
@@ -112,6 +128,14 @@ resource "libvirt_network" "lab" {
   }
 }
 
+resource "libvirt_network" "management" {
+  name      = "${var.cluster_name}-management"
+  autostart = true
+  forward   = { mode = "route" }
+  bridge    = { name = "pg-ha-mgmt" }
+  ips       = [{ address = local.management_gateway, prefix = tonumber(split("/", var.management_subnet)[1]) }]
+}
+
 resource "libvirt_pool" "lab" {
   name = "${var.cluster_name}-images"
   type = "dir"
@@ -139,31 +163,52 @@ resource "libvirt_volume" "disk" {
   }
 }
 
-resource "libvirt_cloudinit_disk" "config" {
-  for_each  = local.nodes
-  name      = "${var.cluster_name}-${each.key}-cloudinit.iso"
-  meta_data = yamlencode({ instance-id = each.key, local-hostname = each.key })
-  user_data = templatefile("${path.module}/cloud-init.yaml.tftpl", { ssh_public_key = trimspace(file(pathexpand(var.ssh_public_key_file))) })
-  network_config = yamlencode({ version = 2, ethernets = {
-    (local.node_interface[each.key]) = {
-      match       = { macaddress = local.mac[each.key] }
-      set-name    = local.node_interface[each.key]
-      dhcp4       = false
-      addresses   = ["${local.node_ip[each.key]}/${local.network_prefix[local.node_network[each.key]]}"]
-      nameservers = { addresses = [local.network_gateway[local.node_network[each.key]]] }
+resource "terraform_data" "guest_bootstrap" {
+  for_each = local.nodes
+
+  input = {
+    disk_path = libvirt_volume.disk[each.key].path
+  }
+
+  triggers_replace = {
+    base_image_identifier  = var.ubuntu_image
+    base_image_volume_id   = libvirt_volume.ubuntu_base.id
+    management_ip          = local.management_ip[each.key]
+    management_prefix      = tonumber(split("/", var.management_subnet)[1])
+    management_mac         = local.management_mac[each.key]
+    public_key_fingerprint = filesha256(pathexpand(var.ssh_public_key_file))
+    helper_digest          = filesha256("${path.module}/../scripts/prepare_guest_image.py")
+  }
+
+  provisioner "local-exec" {
+    command = "python3 \"$HELPER\" --disk \"$DISK\" --management-ip \"$MANAGEMENT_IP\" --management-prefix \"$MANAGEMENT_PREFIX\" --management-mac \"$MANAGEMENT_MAC\" --management-interface \"$MANAGEMENT_INTERFACE\" --public-key \"$PUBLIC_KEY\""
+    environment = {
+      HELPER               = "${path.module}/../scripts/prepare_guest_image.py"
+      DISK                 = self.input.disk_path
+      MANAGEMENT_IP        = local.management_ip[each.key]
+      MANAGEMENT_PREFIX    = tostring(tonumber(split("/", var.management_subnet)[1]))
+      MANAGEMENT_MAC       = local.management_mac[each.key]
+      MANAGEMENT_INTERFACE = "mgmt0"
+      PUBLIC_KEY           = pathexpand(var.ssh_public_key_file)
     }
-  } })
+  }
 }
 
 resource "libvirt_domain" "node" {
-  for_each  = local.nodes
-  name      = "${var.cluster_name}-${each.key}"
-  type      = "kvm"
-  os        = { type = "hvm" }
-  memory    = each.value.memory * 1024
-  vcpu      = each.value.cpus
-  running   = true
-  autostart = true
+  for_each   = local.nodes
+  name       = "${var.cluster_name}-${each.key}"
+  type       = "kvm"
+  os         = { type = "hvm" }
+  memory     = each.value.memory * 1024
+  vcpu       = each.value.cpus
+  running    = true
+  autostart  = true
+  depends_on = [terraform_data.guest_bootstrap]
+
+  lifecycle {
+    replace_triggered_by = [terraform_data.guest_bootstrap[each.key]]
+  }
+
   devices = {
     serials = [{
       source = { pty = { path = "" } }
@@ -186,10 +231,10 @@ resource "libvirt_domain" "node" {
     }]
 
     disks = [
-      { device = "disk", source = { volume = { pool = libvirt_pool.lab.name, volume = libvirt_volume.disk[each.key].name } }, target = { dev = "vda", bus = "virtio" } },
-      { device = "cdrom", source = { file = { file = libvirt_cloudinit_disk.config[each.key].path } }, target = { dev = "sda", bus = "sata" } },
+      { device = "disk", driver = { name = "qemu", type = "qcow2" }, source = { volume = { pool = libvirt_pool.lab.name, volume = libvirt_volume.disk[each.key].name } }, target = { dev = "vda", bus = "virtio" } },
     ]
     interfaces = [
+      { model = { type = "virtio" }, source = { network = { network = libvirt_network.management.name } }, mac = { address = local.management_mac[each.key] } },
       { model = { type = "virtio" }, source = { network = { network = libvirt_network.lab[local.node_network[each.key]].name } }, mac = { address = local.mac[each.key] } },
     ]
   }

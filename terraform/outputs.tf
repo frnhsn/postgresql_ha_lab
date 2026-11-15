@@ -1,7 +1,7 @@
 locals {
   hostvars = {
     for name, node in local.nodes : name => {
-      ansible_host                 = local.node_ip[name]
+      ansible_host                 = local.management_ip[name]
       ansible_user                 = "ubuntu"
       ansible_ssh_private_key_file = pathexpand(var.ssh_private_key_file)
       service_ip                   = lookup(local.service_ip, name, null)

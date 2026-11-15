@@ -37,6 +37,15 @@ variable "client_subnet" {
   }
 }
 
+variable "management_subnet" {
+  type    = string
+  default = "10.98.0.0/24"
+  validation {
+    condition     = can(cidrnetmask(var.management_subnet))
+    error_message = "management_subnet must be a valid IPv4 CIDR."
+  }
+}
+
 variable "zone_a_subnet" {
   type    = string
   default = "10.101.0.0/24"
