@@ -15,6 +15,14 @@
     group: etcd
     mode: "0700"
 
+- name: Ensure the etcd configuration directory exists
+  ansible.builtin.file:
+    path: /etc/etcd
+    state: directory
+    owner: root
+    group: etcd
+    mode: "0750"
+
 - name: Configure etcd cluster membership and listeners
   ansible.builtin.template:
     src: etcd.yml.j2

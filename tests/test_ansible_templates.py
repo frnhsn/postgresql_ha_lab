@@ -149,6 +149,30 @@ class AnsibleTemplateTests(unittest.TestCase):
         self.assertNotIn("192.0.2.", rendered)
         self.assertNotIn("203.0.113.", rendered)
 
+    def test_etcd_config_directory_exists_before_template_is_installed(self):
+        tasks = yaml.safe_load((ANSIBLE / "roles/etcd/tasks/main.yml").read_text())
+        directory_task = next(
+            (
+                index
+                for index, task in enumerate(tasks)
+                if task.get("ansible.builtin.file", {}).get("path") == "/etc/etcd"
+            ),
+            None,
+        )
+        self.assertIsNotNone(directory_task, "the etcd config directory must be created")
+        template_task = next(
+            index
+            for index, task in enumerate(tasks)
+            if task.get("ansible.builtin.template", {}).get("dest")
+            == "/etc/etcd/etcd.yml"
+        )
+
+        self.assertLess(directory_task, template_task)
+        self.assertEqual(tasks[directory_task]["ansible.builtin.file"]["state"], "directory")
+        self.assertEqual(tasks[directory_task]["ansible.builtin.file"]["owner"], "root")
+        self.assertEqual(tasks[directory_task]["ansible.builtin.file"]["group"], "etcd")
+        self.assertEqual(tasks[directory_task]["ansible.builtin.file"]["mode"], "0750")
+
     def test_patroni_listeners_advertise_service_ip_and_use_zone_subnets(self):
         rendered = self.render(
             "roles/postgresql_patroni/templates/patroni.yml.j2",
