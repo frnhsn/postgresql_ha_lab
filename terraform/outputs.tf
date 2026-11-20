@@ -4,10 +4,13 @@ locals {
       ansible_host                 = local.management_ip[name]
       ansible_user                 = "ubuntu"
       ansible_ssh_private_key_file = pathexpand(var.ssh_private_key_file)
+      network_ip                   = local.node_ip[name]
+      network_subnet               = local.networks[local.node_network[name]].cidr
       service_ip                   = lookup(local.service_ip, name, null)
       zone                         = node.role == "load_balancers" ? null : node.zone
       client_ip                    = lookup(local.client_ip, name, null)
       network_interface            = local.node_interface[name]
+      network_mac                  = local.mac[name]
       network_gateway              = local.network_gateway[local.node_network[name]]
       network_prefix               = local.network_prefix[local.node_network[name]]
       routes = concat(
@@ -27,6 +30,7 @@ output "ansible_inventory" {
         ansible_user               = "ubuntu"
         patroni_cluster_name       = var.cluster_name
         cluster_name               = var.cluster_name
+        management_subnet          = var.management_subnet
         client_subnet              = var.client_subnet
         zone_subnets               = { for zone in ["zone-a", "zone-b", "zone-c"] : zone => local.networks[zone].cidr }
         vip_address                = var.vip_address

@@ -1,36 +1,36 @@
 {
   "all": {
     "vars": {
-      "management_subnet": "10.97.0.0/24",
-      "client_subnet": "10.20.0.0/24",
+      "management_subnet": "10.98.0.0/24",
+      "client_subnet": "10.99.0.0/24",
       "zone_subnets": {
-        "zone-a": "10.10.1.0/24",
-        "zone-b": "10.10.2.0/24",
-        "zone-c": "10.10.3.0/24"
+        "zone-a": "10.101.0.0/24",
+        "zone-b": "10.102.0.0/24",
+        "zone-c": "10.103.0.0/24"
       },
-      "vip_address": "10.20.0.250",
+      "vip_address": "10.99.0.10",
       "vip_prefix": 24,
       "cluster_name": "pg-ha"
     },
     "children": {
       "database": {
         "hosts": {
-          "pg1": {"ansible_host": "10.97.0.11", "service_ip": "10.10.1.11", "zone": "zone-a", "ansible_user": "ubuntu", "ansible_ssh_private_key_file": "/tmp/id_rsa"},
-          "pg2": {"ansible_host": "10.97.0.12", "service_ip": "10.10.2.12", "zone": "zone-b", "ansible_user": "ubuntu", "ansible_ssh_private_key_file": "/tmp/id_rsa"},
-          "pg3": {"ansible_host": "10.97.0.13", "service_ip": "10.10.3.13", "zone": "zone-c", "ansible_user": "ubuntu", "ansible_ssh_private_key_file": "/tmp/id_rsa"}
+          "pg1": {"ansible_host": "10.98.0.11", "ansible_user": "ubuntu", "ansible_ssh_private_key_file": "/tmp/id_rsa", "service_ip": "10.101.0.11", "zone": "zone-a", "network_ip": "10.101.0.11", "network_subnet": "10.101.0.0/24", "network_interface": "service0", "network_mac": "52:54:00:03:0b:02", "network_gateway": "10.101.0.1", "network_prefix": 24, "routes": [{"to": "10.102.0.0/24", "via": "10.101.0.1"}, {"to": "10.103.0.0/24", "via": "10.101.0.1"}, {"to": "10.99.0.0/24", "via": "10.101.0.1"}, {"to": "0.0.0.0/0", "via": "10.101.0.1"}]},
+          "pg2": {"ansible_host": "10.98.0.12", "ansible_user": "ubuntu", "ansible_ssh_private_key_file": "/tmp/id_rsa", "service_ip": "10.102.0.12", "zone": "zone-b", "network_ip": "10.102.0.12", "network_subnet": "10.102.0.0/24", "network_interface": "service0", "network_mac": "52:54:00:04:0c:02", "network_gateway": "10.102.0.1", "network_prefix": 24, "routes": [{"to": "10.101.0.0/24", "via": "10.102.0.1"}, {"to": "10.103.0.0/24", "via": "10.102.0.1"}, {"to": "10.99.0.0/24", "via": "10.102.0.1"}, {"to": "0.0.0.0/0", "via": "10.102.0.1"}]},
+          "pg3": {"ansible_host": "10.98.0.13", "ansible_user": "ubuntu", "ansible_ssh_private_key_file": "/tmp/id_rsa", "service_ip": "10.103.0.13", "zone": "zone-c", "network_ip": "10.103.0.13", "network_subnet": "10.103.0.0/24", "network_interface": "service0", "network_mac": "52:54:00:05:0d:02", "network_gateway": "10.103.0.1", "network_prefix": 24, "routes": [{"to": "10.101.0.0/24", "via": "10.103.0.1"}, {"to": "10.102.0.0/24", "via": "10.103.0.1"}, {"to": "10.99.0.0/24", "via": "10.103.0.1"}, {"to": "0.0.0.0/0", "via": "10.103.0.1"}]}
         }
       },
       "etcd": {
         "hosts": {
-          "etcd1": {"ansible_host": "10.97.0.21", "service_ip": "10.10.1.21", "zone": "zone-a", "ansible_user": "ubuntu", "ansible_ssh_private_key_file": "/tmp/id_rsa"},
-          "etcd2": {"ansible_host": "10.97.0.22", "service_ip": "10.10.2.22", "zone": "zone-b", "ansible_user": "ubuntu", "ansible_ssh_private_key_file": "/tmp/id_rsa"},
-          "etcd3": {"ansible_host": "10.97.0.23", "service_ip": "10.10.3.23", "zone": "zone-c", "ansible_user": "ubuntu", "ansible_ssh_private_key_file": "/tmp/id_rsa"}
+          "etcd1": {"ansible_host": "10.98.0.21", "ansible_user": "ubuntu", "ansible_ssh_private_key_file": "/tmp/id_rsa", "service_ip": "10.101.0.21", "zone": "zone-a", "network_ip": "10.101.0.21", "network_subnet": "10.101.0.0/24", "network_interface": "service0", "network_mac": "52:54:00:03:15:02", "network_gateway": "10.101.0.1", "network_prefix": 24, "routes": [{"to": "10.102.0.0/24", "via": "10.101.0.1"}, {"to": "10.103.0.0/24", "via": "10.101.0.1"}, {"to": "10.99.0.0/24", "via": "10.101.0.1"}, {"to": "0.0.0.0/0", "via": "10.101.0.1"}]},
+          "etcd2": {"ansible_host": "10.98.0.22", "ansible_user": "ubuntu", "ansible_ssh_private_key_file": "/tmp/id_rsa", "service_ip": "10.102.0.22", "zone": "zone-b", "network_ip": "10.102.0.22", "network_subnet": "10.102.0.0/24", "network_interface": "service0", "network_mac": "52:54:00:04:16:02", "network_gateway": "10.102.0.1", "network_prefix": 24, "routes": [{"to": "10.101.0.0/24", "via": "10.102.0.1"}, {"to": "10.103.0.0/24", "via": "10.102.0.1"}, {"to": "10.99.0.0/24", "via": "10.102.0.1"}, {"to": "0.0.0.0/0", "via": "10.102.0.1"}]},
+          "etcd3": {"ansible_host": "10.98.0.23", "ansible_user": "ubuntu", "ansible_ssh_private_key_file": "/tmp/id_rsa", "service_ip": "10.103.0.23", "zone": "zone-c", "network_ip": "10.103.0.23", "network_subnet": "10.103.0.0/24", "network_interface": "service0", "network_mac": "52:54:00:05:17:02", "network_gateway": "10.103.0.1", "network_prefix": 24, "routes": [{"to": "10.101.0.0/24", "via": "10.103.0.1"}, {"to": "10.102.0.0/24", "via": "10.103.0.1"}, {"to": "10.99.0.0/24", "via": "10.103.0.1"}, {"to": "0.0.0.0/0", "via": "10.103.0.1"}]}
         }
       },
       "load_balancers": {
         "hosts": {
-          "lb1": {"ansible_host": "10.97.0.31", "service_ip": "10.10.1.31", "zone": "zone-a", "client_ip": "10.20.0.41", "client_interface": "eth1", "ansible_user": "ubuntu", "ansible_ssh_private_key_file": "/tmp/id_rsa"},
-          "lb2": {"ansible_host": "10.97.0.32", "service_ip": "10.10.2.32", "zone": "zone-b", "client_ip": "10.20.0.42", "client_interface": "eth1", "ansible_user": "ubuntu", "ansible_ssh_private_key_file": "/tmp/id_rsa"}
+          "lb1": {"ansible_host": "10.98.0.31", "ansible_user": "ubuntu", "ansible_ssh_private_key_file": "/tmp/id_rsa", "service_ip": null, "zone": null, "client_ip": "10.99.0.11", "client_interface": "client0", "network_ip": "10.99.0.11", "network_subnet": "10.99.0.0/24", "network_interface": "client0", "network_mac": "52:54:00:02:0b:03", "network_gateway": "10.99.0.1", "network_prefix": 24, "routes": [{"to": "10.101.0.0/24", "via": "10.99.0.1"}, {"to": "10.102.0.0/24", "via": "10.99.0.1"}, {"to": "10.103.0.0/24", "via": "10.99.0.1"}, {"to": "0.0.0.0/0", "via": "10.99.0.1"}]},
+          "lb2": {"ansible_host": "10.98.0.32", "ansible_user": "ubuntu", "ansible_ssh_private_key_file": "/tmp/id_rsa", "service_ip": null, "zone": null, "client_ip": "10.99.0.12", "client_interface": "client0", "network_ip": "10.99.0.12", "network_subnet": "10.99.0.0/24", "network_interface": "client0", "network_mac": "52:54:00:02:0c:03", "network_gateway": "10.99.0.1", "network_prefix": 24, "routes": [{"to": "10.101.0.0/24", "via": "10.99.0.1"}, {"to": "10.102.0.0/24", "via": "10.99.0.1"}, {"to": "10.103.0.0/24", "via": "10.99.0.1"}, {"to": "0.0.0.0/0", "via": "10.99.0.1"}]}
         }
       }
     }

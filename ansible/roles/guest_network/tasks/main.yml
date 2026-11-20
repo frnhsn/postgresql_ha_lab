@@ -1,8 +1,8 @@
 ---
-- name: Persist the single-NIC guest addresses and routes
+- name: Persist only the workload NIC addresses and routes
   ansible.builtin.template:
     src: netplan.yaml.j2
-    dest: /etc/netplan/50-cloud-init.yaml
+    dest: /etc/netplan/60-pg-ha-workload.yaml
     owner: root
     group: root
     mode: "0600"

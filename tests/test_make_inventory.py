@@ -13,19 +13,31 @@ PROJECT = Path(__file__).resolve().parents[1]
 def valid_terraform_output():
     children = {}
     for group, members in {
-        "database": {"pg1": ("10.101.0.11", "zone-a"), "pg2": ("10.102.0.12", "zone-b"), "pg3": ("10.103.0.13", "zone-c")},
-        "etcd": {"etcd1": ("10.101.0.21", "zone-a"), "etcd2": ("10.102.0.22", "zone-b"), "etcd3": ("10.103.0.23", "zone-c")},
-        "load_balancers": {"lb1": ("10.99.0.11", "client"), "lb2": ("10.99.0.12", "client")},
+        "database": {
+            "pg1": ("10.98.0.11", "10.101.0.11", "zone-a"),
+            "pg2": ("10.98.0.12", "10.102.0.12", "zone-b"),
+            "pg3": ("10.98.0.13", "10.103.0.13", "zone-c"),
+        },
+        "etcd": {
+            "etcd1": ("10.98.0.21", "10.101.0.21", "zone-a"),
+            "etcd2": ("10.98.0.22", "10.102.0.22", "zone-b"),
+            "etcd3": ("10.98.0.23", "10.103.0.23", "zone-c"),
+        },
+        "load_balancers": {
+            "lb1": ("10.98.0.31", "10.99.0.11", "client"),
+            "lb2": ("10.98.0.32", "10.99.0.12", "client"),
+        },
     }.items():
         children[group] = {
             "hosts": {
-                hostname: _inventory_hostvars(group, address, zone)
-                for hostname, (address, zone) in members.items()
+                hostname: _inventory_hostvars(group, management_address, workload_address, zone)
+                for hostname, (management_address, workload_address, zone) in members.items()
             }
         }
     inventory = {
         "all": {
             "vars": {
+                "management_subnet": "10.98.0.0/24",
                 "client_subnet": "10.99.0.0/24",
                 "zone_subnets": {"zone-a": "10.101.0.0/24", "zone-b": "10.102.0.0/24", "zone-c": "10.103.0.0/24"},
                 "vip_address": "10.99.0.10",
@@ -38,31 +50,41 @@ def valid_terraform_output():
     return {"ansible_inventory": {"value": inventory}}
 
 
-def _inventory_hostvars(group, address, zone):
+def _inventory_hostvars(group, management_address, workload_address, zone):
     zone_subnets = {
         "zone-a": "10.101.0.0/24",
         "zone-b": "10.102.0.0/24",
         "zone-c": "10.103.0.0/24",
     }
+    network_subnet = "10.99.0.0/24" if group == "load_balancers" else zone_subnets[zone]
     network_gateway = "10.99.0.1" if group == "load_balancers" else zone_subnets[zone].replace("0/24", "1")
     destinations = list(zone_subnets.values()) if group == "load_balancers" else [
         subnet for other_zone, subnet in zone_subnets.items() if other_zone != zone
     ] + ["10.99.0.0/24"]
     routes = [{"to": destination, "via": network_gateway} for destination in destinations]
     routes.append({"to": "0.0.0.0/0", "via": network_gateway})
+    network_id = {"client": 2, "zone-a": 3, "zone-b": 4, "zone-c": 5}[zone]
+    device_id = 3 if group == "load_balancers" else 2
+    network_mac = (
+        f"52:54:00:{network_id:02x}:"
+        f"{int(workload_address.rsplit('.', 1)[1]):02x}:{device_id:02x}"
+    )
     hostvars = {
-        "ansible_host": address,
+        "ansible_host": management_address,
         "ansible_user": "ubuntu",
         "ansible_ssh_private_key_file": "/tmp/id_rsa",
+        "network_ip": workload_address,
+        "network_subnet": network_subnet,
         "network_interface": "client0" if group == "load_balancers" else "service0",
+        "network_mac": network_mac,
         "network_gateway": network_gateway,
         "network_prefix": 24,
         "routes": routes,
     }
     if group == "load_balancers":
-        hostvars.update(client_ip=address, client_interface="client0")
+        hostvars.update(client_ip=workload_address, client_interface="client0")
     else:
-        hostvars.update(service_ip=address, zone=zone)
+        hostvars.update(service_ip=workload_address, zone=zone)
     return hostvars
 
 
@@ -109,7 +131,7 @@ class MakeInventoryTests(unittest.TestCase):
             self.assertEqual(multipass_bin, "unset")
             self.assertNotIn("multipass-bin", command_path)
 
-    def test_check_tools_does_not_require_multipass(self):
+    def test_check_tools_does_not_require_ansible_adhoc_cli_or_multipass(self):
         with tempfile.TemporaryDirectory() as temporary_directory:
             root = Path(temporary_directory)
             shutil.copy(PROJECT / "Makefile", root / "Makefile")
@@ -130,6 +152,47 @@ class MakeInventoryTests(unittest.TestCase):
             )
 
             self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+
+    def test_configure_tool_check_requires_ansible_cli(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            root = Path(temporary_directory)
+            shutil.copy(PROJECT / "Makefile", root / "Makefile")
+            fake_bin = root / "bin"
+            fake_bin.mkdir()
+
+            result = subprocess.run(
+                [shutil.which("make"), "check-ansible-tools"],
+                cwd=root,
+                env={**os.environ, "PATH": str(fake_bin)},
+                text=True,
+                capture_output=True,
+                check=False,
+            )
+
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("ansible is required to run the management SSH preflight", result.stderr)
+
+    def test_apply_requires_virt_customize_for_guest_bootstrap(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            root = Path(temporary_directory)
+            shutil.copy(PROJECT / "Makefile", root / "Makefile")
+            fake_bin = root / "bin"
+            fake_bin.mkdir()
+            sudo = fake_bin / "sudo"
+            sudo.write_text("#!/bin/sh\n[ \"$1\" = '-n' ] && [ \"$2\" = 'true' ]\n")
+            sudo.chmod(0o755)
+
+            result = subprocess.run(
+                [shutil.which("make"), "check-image-tools"],
+                cwd=root,
+                env={**os.environ, "PATH": str(fake_bin)},
+                text=True,
+                capture_output=True,
+                check=False,
+            )
+
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("virt-customize is required", result.stderr)
 
     def test_deployment_prerequisites_are_scoped_to_their_targets(self):
         makefile = (PROJECT / "Makefile").read_text()
@@ -192,11 +255,14 @@ class MakeInventoryTests(unittest.TestCase):
                     "exit 0\n"
                 ),
                 "ansible-vault": "#!/bin/sh\nexit 0\n",
+                "ansible": "#!/bin/sh\nexit 0\n",
+                "virt-customize": "#!/bin/sh\nexit 0\n",
                 "sudo": (
                     "#!/bin/sh\n"
                     "printf '%s\\n' \"$*\" >> \"$SUDO_LOG\"\n"
                     "printf 'sudo %s\\n' \"$*\" >> \"$EVENT_LOG\"\n"
                     "if [ \"$1\" = '-v' ]; then exit 0; fi\n"
+                    "if [ \"$1\" = '-n' ] && [ \"$2\" = 'true' ]; then exit 0; fi\n"
                     "exec \"$@\"\n"
                 ),
                 "nft": (
@@ -209,7 +275,7 @@ class MakeInventoryTests(unittest.TestCase):
                     "printf '%s\\n' \"$*\" >> \"$VIRSH_LOG\"\n"
                     "printf 'virsh %s\\n' \"$*\" >> \"$EVENT_LOG\"\n"
                     "case \" $* \" in\n"
-                    "  *' net-list --all --name '*) printf '%s\\n' qa-client-routed qa-zone-a qa-zone-b unrelated-management ;;\n"
+                    "  *' net-list --all --name '*) printf '%s\\n' qa-client-routed qa-zone-a qa-zone-b qa-management unrelated-management ;;\n"
                     "  *' net-list --name '*) printf '%s\\n' qa-zone-a unrelated-management ;;\n"
                     "  *' net-start '*) exit 0 ;;\n"
                     "  *) exit 2 ;;\n"
@@ -250,11 +316,12 @@ class MakeInventoryTests(unittest.TestCase):
             self.assertIn(f"-chdir=terraform destroy -var-file={var_file}", terraform_invocations)
             self.assertTrue(sudo_log.exists(), "firewall helper must be invoked through sudo")
             sudo_invocations = sudo_log.read_text().splitlines()
-            self.assertEqual(len(sudo_invocations), 4)
+            self.assertEqual(len(sudo_invocations), 5)
             self.assertEqual(sudo_invocations[0], "-v")
-            self.assertIn("python3 scripts/libvirt_firewall.py apply", sudo_invocations[1])
-            self.assertEqual(sudo_invocations[2], "-v")
-            self.assertEqual(sudo_invocations[3], "python3 scripts/libvirt_firewall.py remove")
+            self.assertEqual(sudo_invocations[1], "-n true")
+            self.assertIn("python3 scripts/libvirt_firewall.py apply", sudo_invocations[2])
+            self.assertEqual(sudo_invocations[3], "-v")
+            self.assertEqual(sudo_invocations[4], "python3 scripts/libvirt_firewall.py remove")
             events = event_log.read_text().splitlines()
             self.assertLess(events.index("sudo -v"), events.index(f"terraform -chdir=terraform apply -var-file={var_file}"))
             self.assertLess(events.index("sudo -v", 1), events.index(f"terraform -chdir=terraform destroy -var-file={var_file}"))
@@ -271,12 +338,86 @@ class MakeInventoryTests(unittest.TestCase):
             self.assertEqual(virsh_invocations[1], "-c test:///system net-list --name")
             self.assertEqual(
                 virsh_invocations[2:],
-                ["-c test:///system net-start qa-client-routed", "-c test:///system net-start qa-zone-b"],
+                [
+                    "-c test:///system net-start qa-client-routed",
+                    "-c test:///system net-start qa-zone-b",
+                    "-c test:///system net-start qa-management",
+                ],
             )
             self.assertLess(
                 events.index("virsh -c test:///system net-start qa-client-routed"),
                 events.index(f"terraform -chdir=terraform apply -var-file={var_file}"),
             )
+            self.assertLess(
+                events.index("virsh -c test:///system net-start qa-management"),
+                events.index(f"terraform -chdir=terraform apply -var-file={var_file}"),
+            )
+
+    def test_configure_pings_management_inventory_before_running_site_playbook(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            root = Path(temporary_directory)
+            (root / "scripts").mkdir()
+            shutil.copy(PROJECT / "Makefile", root / "Makefile")
+            shutil.copy(PROJECT / "scripts/render_inventory.py", root / "scripts/render_inventory.py")
+
+            fixture = root / "terraform-output.json"
+            fixture.write_text(json.dumps(valid_terraform_output()))
+            fake_bin = root / "bin"
+            fake_bin.mkdir()
+            event_log = root / "events.log"
+            ansible_log = root / "ansible.log"
+            terraform = fake_bin / "terraform"
+            terraform.write_text(
+                "#!/bin/sh\n"
+                "case \" $* \" in\n"
+                "  *' output -json '*) cat \"$INVENTORY_FIXTURE\" ;;\n"
+                "  *) echo \"unexpected terraform invocation: $*\" >&2; exit 1 ;;\n"
+                "esac\n"
+            )
+            terraform.chmod(0o755)
+            for command in ("ansible", "ansible-playbook"):
+                command_path = fake_bin / command
+                command_path.write_text(
+                    "#!/bin/sh\n"
+                    f"printf '%s %s\\n' '{command}' \"$*\" >> \"$ANSIBLE_LOG\"\n"
+                    f"printf '%s %s\\n' '{command}' \"$*\" >> \"$EVENT_LOG\"\n"
+                )
+                command_path.chmod(0o755)
+            ansible_vault = fake_bin / "ansible-vault"
+            ansible_vault.write_text("#!/bin/sh\nexit 0\n")
+            ansible_vault.chmod(0o755)
+
+            environment = {
+                **os.environ,
+                "PATH": f"{fake_bin}:/usr/bin:/bin",
+                "INVENTORY_FIXTURE": str(fixture),
+                "ANSIBLE_LOG": str(ansible_log),
+                "EVENT_LOG": str(event_log),
+            }
+            result = subprocess.run(
+                ["make", "configure"],
+                cwd=root,
+                env=environment,
+                text=True,
+                capture_output=True,
+                check=False,
+            )
+
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            inv_path = "ansible/inventory/generated.json"
+            inv = json.loads((root / inv_path).read_text())
+            database_hosts = inv["all"]["children"]["database"]["hosts"]
+            self.assertEqual(database_hosts["pg1"]["ansible_host"], "10.98.0.11")
+            self.assertEqual(database_hosts["pg1"]["network_ip"], "10.101.0.11")
+
+            invocations = ansible_log.read_text().splitlines()
+            self.assertEqual(len(invocations), 2)
+            self.assertIn("ansible ", invocations[0])
+            self.assertIn(f"-i {inv_path} all -m ansible.builtin.ping -u ubuntu", invocations[0])
+            self.assertIn("ansible-playbook ", invocations[1])
+            self.assertIn(f"-i {inv_path} ansible/playbooks/site.yml", invocations[1])
+            events = event_log.read_text().splitlines()
+            self.assertLess(events.index(invocations[0]), events.index(invocations[1]))
 
     def test_up_refuses_to_apply_without_an_encrypted_vault(self):
         with tempfile.TemporaryDirectory() as temporary_directory:
@@ -285,7 +426,7 @@ class MakeInventoryTests(unittest.TestCase):
             fake_bin = root / "bin"
             fake_bin.mkdir()
             terraform_log = root / "terraform.log"
-            for command in ("terraform", "ansible-playbook", "ansible-vault"):
+            for command in ("terraform", "ansible", "ansible-playbook", "ansible-vault"):
                 command_path = fake_bin / command
                 command_path.write_text("#!/bin/sh\nexit 0\n")
                 command_path.chmod(0o755)
@@ -324,7 +465,7 @@ class MakeInventoryTests(unittest.TestCase):
 
             fake_bin = root / "bin"
             fake_bin.mkdir()
-            for command in ("terraform", "ansible-playbook", "ansible-vault"):
+            for command in ("terraform", "ansible", "ansible-playbook", "ansible-vault"):
                 command_path = fake_bin / command
                 command_path.write_text("#!/bin/sh\nexit 0\n")
                 command_path.chmod(0o755)

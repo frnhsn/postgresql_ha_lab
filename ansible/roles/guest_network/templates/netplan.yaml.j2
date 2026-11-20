@@ -2,9 +2,12 @@ network:
   version: 2
   ethernets:
     {{ network_interface }}:
+      match:
+        macaddress: "{{ network_mac }}"
+      set-name: {{ network_interface }}
       dhcp4: false
       addresses:
-        - "{{ ansible_host }}/{{ network_prefix }}"
+        - "{{ network_ip }}/{{ network_prefix }}"
       routes:
 {% for route in routes %}
         - to: {{ route.to }}

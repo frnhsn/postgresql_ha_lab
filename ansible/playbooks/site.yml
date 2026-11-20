@@ -34,8 +34,9 @@
   roles:
     - host_router
 
-- name: Converge guest interfaces and static routes
+- name: Converge workload interfaces and static routes
   hosts: all
+  serial: 1
   become: true
   vars_files:
     - ../group_vars/all.yml

@@ -14,49 +14,49 @@ class AnsibleTemplateTests(unittest.TestCase):
     def setUp(self):
         self.hosts = {
             "pg1": {
-                "ansible_host": "198.51.100.11",
+                "ansible_host": "10.98.0.11",
                 "service_ip": "198.51.100.11",
                 "client_ip": "203.0.113.11",
                 "client_interface": "client0",
             },
             "pg2": {
-                "ansible_host": "198.51.100.12",
+                "ansible_host": "10.98.0.12",
                 "service_ip": "198.51.100.12",
                 "client_ip": "203.0.113.12",
                 "client_interface": "client0",
             },
             "pg3": {
-                "ansible_host": "198.51.100.13",
+                "ansible_host": "10.98.0.13",
                 "service_ip": "198.51.100.13",
                 "client_ip": "203.0.113.13",
                 "client_interface": "client0",
             },
             "etcd1": {
-                "ansible_host": "198.51.100.21",
+                "ansible_host": "10.98.0.21",
                 "service_ip": "198.51.100.21",
                 "client_ip": "203.0.113.21",
                 "client_interface": "client0",
             },
             "etcd2": {
-                "ansible_host": "198.51.100.22",
+                "ansible_host": "10.98.0.22",
                 "service_ip": "198.51.100.22",
                 "client_ip": "203.0.113.22",
                 "client_interface": "client0",
             },
             "etcd3": {
-                "ansible_host": "198.51.100.23",
+                "ansible_host": "10.98.0.23",
                 "service_ip": "198.51.100.23",
                 "client_ip": "203.0.113.23",
                 "client_interface": "client0",
             },
             "lb1": {
-                "ansible_host": "203.0.113.11",
+                "ansible_host": "10.98.0.31",
                 "service_ip": "198.51.100.31",
                 "client_ip": "203.0.113.11",
                 "client_interface": "client0",
             },
             "lb2": {
-                "ansible_host": "203.0.113.12",
+                "ansible_host": "10.98.0.32",
                 "service_ip": "198.51.100.32",
                 "client_ip": "203.0.113.12",
                 "client_interface": "client0",
@@ -73,14 +73,18 @@ class AnsibleTemplateTests(unittest.TestCase):
             "zone-c": "10.10.3.0/24",
         }
         for name, host in self.hosts.items():
+            host["network_ip"] = host["client_ip"] if name.startswith("lb") else host["service_ip"]
+            host["network_mac"] = f"52:54:00:{2 if name.startswith('lb') else 3:02x}:{int(name[-1]):02x}:01"
             if name.startswith("lb"):
                 gateway = "203.0.113.1"
                 interface = "client0"
+                host["network_subnet"] = "203.0.113.0/24"
                 destinations = list(self.zone_subnets.values())
             else:
                 zone = "zone-a" if name.endswith("1") else "zone-b" if name.endswith("2") else "zone-c"
                 gateway = "198.51.100.1"
                 interface = "service0"
+                host["network_subnet"] = "198.51.100.0/24"
                 destinations = [
                     subnet for other_zone, subnet in self.zone_subnets.items()
                     if other_zone != zone
@@ -141,6 +145,7 @@ class AnsibleTemplateTests(unittest.TestCase):
         self.assertIn("etcd1=http://198.51.100.21:2380", rendered)
         self.assertIn("etcd2=http://198.51.100.22:2380", rendered)
         self.assertIn("etcd3=http://198.51.100.23:2380", rendered)
+        self.assertNotIn("10.98.0.", rendered)
         self.assertNotIn("192.0.2.", rendered)
         self.assertNotIn("203.0.113.", rendered)
 
@@ -155,6 +160,7 @@ class AnsibleTemplateTests(unittest.TestCase):
         self.assertIn('connect_address: "198.51.100.11:8008"', rendered)
         self.assertIn('listen: "198.51.100.11:5432"', rendered)
         self.assertIn('connect_address: "198.51.100.11:5432"', rendered)
+        self.assertNotIn("10.98.0.", rendered)
         self.assertIn('"198.51.100.21:2379"', rendered)
         self.assertIn('"198.51.100.22:2379"', rendered)
         self.assertIn('"198.51.100.23:2379"', rendered)
@@ -170,6 +176,7 @@ class AnsibleTemplateTests(unittest.TestCase):
         self.assertIn("server pg1 198.51.100.11:5432 check port 8008", rendered)
         self.assertIn("server pg2 198.51.100.12:5432 check port 8008", rendered)
         self.assertIn("server pg3 198.51.100.13:5432 check port 8008", rendered)
+        self.assertNotIn("10.98.0.", rendered)
         self.assertNotIn("192.0.2.", rendered)
         self.assertNotIn("203.0.113.", rendered)
 
@@ -268,15 +275,21 @@ class AnsibleTemplateTests(unittest.TestCase):
             **self.hosts["pg1"],
         )
         self.assertIn("service0:", backend)
+        self.assertIn("52:54:00:03:01:01", backend)
+        self.assertIn("set-name: service0", backend)
         self.assertIn("198.51.100.11/24", backend)
         self.assertIn("10.10.2.0/24", backend)
         self.assertIn("10.10.3.0/24", backend)
         self.assertIn("203.0.113.0/24", backend)
         self.assertIn("0.0.0.0/0", backend)
-        self.assertNotIn("mgmt0", backend)
-        backend_config = yaml.safe_load(backend)["network"]["ethernets"]["service0"]
+        self.assertNotIn("10.98.0.11", backend)
+        backend_document = yaml.safe_load(backend)
+        self.assertEqual(set(backend_document["network"]["ethernets"]), {"service0"})
+        backend_config = backend_document["network"]["ethernets"]["service0"]
+        self.assertEqual(backend_config["match"], {"macaddress": "52:54:00:03:01:01"})
         self.assertEqual(backend_config["addresses"], ["198.51.100.11/24"])
         self.assertEqual(backend_config["routes"][-1], {"to": "0.0.0.0/0", "via": "198.51.100.1"})
+        self.assertEqual(backend_config["nameservers"]["addresses"], ["198.51.100.1"])
 
         load_balancer = self.render(
             "roles/guest_network/templates/netplan.yaml.j2",
@@ -284,12 +297,31 @@ class AnsibleTemplateTests(unittest.TestCase):
             **self.hosts["lb1"],
         )
         self.assertIn("client0:", load_balancer)
+        self.assertIn("52:54:00:02:01:01", load_balancer)
         self.assertIn("203.0.113.11/24", load_balancer)
         for subnet in self.zone_subnets.values():
             self.assertIn(subnet, load_balancer)
-        lb_config = yaml.safe_load(load_balancer)["network"]["ethernets"]["client0"]
+        lb_document = yaml.safe_load(load_balancer)
+        self.assertEqual(set(lb_document["network"]["ethernets"]), {"client0"})
+        lb_config = lb_document["network"]["ethernets"]["client0"]
         self.assertEqual(lb_config["addresses"], ["203.0.113.11/24"])
         self.assertEqual(len(lb_config["routes"]), 4)
+        self.assertEqual(lb_config["nameservers"]["addresses"], ["203.0.113.1"])
+
+    def test_guest_network_role_preserves_management_netplan_file(self):
+        tasks = yaml.safe_load((ANSIBLE / "roles/guest_network/tasks/main.yml").read_text())
+        template_task = next(task for task in tasks if "ansible.builtin.template" in task)
+        self.assertEqual(
+            template_task["ansible.builtin.template"]["dest"],
+            "/etc/netplan/60-pg-ha-workload.yaml",
+        )
+        self.assertNotEqual(template_task["ansible.builtin.template"]["dest"], "/etc/netplan/50-cloud-init.yaml")
+
+    def test_site_converges_workload_network_one_guest_at_a_time(self):
+        plays = yaml.safe_load((ANSIBLE / "playbooks/site.yml").read_text())
+        network_play = next(play for play in plays if "guest_network" in play.get("roles", []))
+        self.assertEqual(network_play["hosts"], "all")
+        self.assertEqual(network_play["serial"], 1)
 
     def test_host_router_teardown_removes_only_its_owned_sysctl_dropin(self):
         playbook = ANSIBLE / "playbooks/host-network.yml"

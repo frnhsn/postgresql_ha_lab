@@ -153,6 +153,7 @@ class TerraformLibvirtStaticTests(unittest.TestCase):
 
     def test_management_subnet_contract_uses_default_gateway_and_node_addresses(self):
         self.assertRegex(self.variables, r'variable "management_subnet"[^}]*default\s*=\s*"10\.98\.0\.0/24"')
+        self.assertRegex(read("terraform.tfvars.example"), r'(?m)^management_subnet\s*=\s*"10\.98\.0\.0/24"$')
         self.assertRegex(self.variables, r'condition\s*=\s*can\(cidrnetmask\(var\.management_subnet\)\)')
         self.assertRegex(self.main, r'management_gateway\s*=\s*cidrhost\(var\.management_subnet,\s*1\)')
         self.assertRegex(self.main, r'management_ip\s*=\s*\{\s*for name, node in local\.nodes\s*:\s*name => cidrhost\(var\.management_subnet, node\.management_suffix\)\s*\}')

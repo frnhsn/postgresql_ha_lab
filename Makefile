@@ -9,7 +9,7 @@ INVENTORY ?= $(ANSIBLE_DIR)/inventory/generated.json
 ANSIBLE_CONFIG_FILE := $(ANSIBLE_DIR)/ansible.cfg
 SUDO ?= sudo
 
-.PHONY: help check-tools check-firewall-tools check-libvirt-tools check-verify-tools check-secrets init fmt test validate plan apply inventory configure verify up destroy
+.PHONY: help check-tools check-ansible-tools check-firewall-tools check-image-tools check-libvirt-tools check-verify-tools check-secrets init fmt test validate plan apply inventory configure verify up destroy
 
 help:
 	@printf '%s\n' \
@@ -32,11 +32,19 @@ check-tools:
 	@command -v ansible-playbook >/dev/null || { echo 'ansible-core >= 2.15 is required' >&2; exit 1; }
 	@command -v ansible-vault >/dev/null || { echo 'ansible-vault is required' >&2; exit 1; }
 
+check-ansible-tools:
+	@command -v ansible >/dev/null || { echo 'ansible is required to run the management SSH preflight' >&2; exit 1; }
+
 check-firewall-tools:
 	@command -v nft >/dev/null || { echo 'nft is required to manage the lab firewall' >&2; exit 1; }
 	@if [[ -n "$(strip $(SUDO))" ]]; then \
 		$(SUDO) -v || { echo 'sudo authorization is required for the lab firewall; set SUDO= if already privileged' >&2; exit 1; }; \
 	fi
+
+check-image-tools:
+	@command -v sudo >/dev/null || { echo 'sudo is required for cloud-init-free guest image preparation' >&2; exit 1; }
+	@command -v virt-customize >/dev/null || { echo 'virt-customize is required to prepare cloud-init-free guest images' >&2; exit 1; }
+	@sudo -n true || { echo 'non-interactive sudo authorization is required for guest image preparation' >&2; exit 1; }
 
 check-libvirt-tools:
 	@command -v virsh >/dev/null || { echo 'virsh is required to start inactive lab networks' >&2; exit 1; }
@@ -71,12 +79,12 @@ validate: check-tools init fmt test
 plan: validate
 	terraform -chdir=$(TF_DIR) plan -var-file="$(TF_VARS)"
 
-apply: check-tools check-firewall-tools check-libvirt-tools init
+apply: check-tools check-firewall-tools check-image-tools check-libvirt-tools init
 	@cluster_name=$$(terraform -chdir=$(TF_DIR) console -no-color -var-file="$(TF_VARS)" <<< 'var.cluster_name' | tr -d '"'); \
 		libvirt_uri=$$(terraform -chdir=$(TF_DIR) console -no-color -var-file="$(TF_VARS)" <<< 'var.libvirt_uri' | tr -d '"'); \
 		defined_networks=$$(virsh -c "$$libvirt_uri" net-list --all --name); \
 		active_networks=$$(virsh -c "$$libvirt_uri" net-list --name); \
-		for network in client-routed zone-a zone-b zone-c; do \
+		for network in client-routed zone-a zone-b zone-c management; do \
 			name="$$cluster_name-$$network"; \
 			if grep -Fqx "$$name" <<< "$$defined_networks" && ! grep -Fqx "$$name" <<< "$$active_networks"; then \
 				virsh -c "$$libvirt_uri" net-start "$$name"; \
@@ -93,7 +101,9 @@ inventory: check-tools
 		| python3 scripts/render_inventory.py > $(INVENTORY).tmp
 	mv $(INVENTORY).tmp $(INVENTORY)
 
-configure: inventory
+configure: check-ansible-tools inventory
+	ANSIBLE_CONFIG=$(ANSIBLE_CONFIG_FILE) ansible \
+		-i $(INVENTORY) all -m ansible.builtin.ping -u ubuntu
 	ANSIBLE_CONFIG=$(ANSIBLE_CONFIG_FILE) ansible-playbook \
 		--ask-vault-pass -i $(INVENTORY) $(ANSIBLE_DIR)/playbooks/site.yml
 
