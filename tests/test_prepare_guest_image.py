@@ -44,7 +44,7 @@ class PrepareGuestImageTests(unittest.TestCase):
 
         command = run.call_args.args[0]
         self.assertEqual(command[:5], ["sudo", "-n", "virt-customize", "-a", str(self.disk)])
-        self.assertEqual(command[5:7], ["--install", "openssh-server,python3"])
+        self.assertEqual(command[5:7], ["--install", "sudo,openssh-server,python3"])
         self.assertEqual(command.count("-a"), 1)
         self.assertIn("--run-command", command)
         commands = [command[index + 1] for index, value in enumerate(command[:-1]) if value == "--run-command"]
@@ -53,6 +53,10 @@ class PrepareGuestImageTests(unittest.TestCase):
         self.assertIn("usermod --shell /bin/bash --home /home/ubuntu ubuntu", all_commands)
         self.assertIn("/home/ubuntu/.ssh/authorized_keys", all_commands)
         self.assertIn("chmod 0600 /home/ubuntu/.ssh/authorized_keys", all_commands)
+        self.assertIn("install -d -o root -g root -m 0755 /etc/sudoers.d", all_commands)
+        self.assertIn("ubuntu ALL=(ALL) NOPASSWD:ALL", all_commands)
+        self.assertIn("chmod 0440 /etc/sudoers.d/90-ubuntu-ansible", all_commands)
+        self.assertIn("visudo -cf /etc/sudoers.d/90-ubuntu-ansible", all_commands)
         self.assertIn("systemctl enable ssh", all_commands)
         self.assertIn("rm -f /etc/ssh/ssh_host_*", all_commands)
         self.assertIn("ssh-keygen -A", all_commands)

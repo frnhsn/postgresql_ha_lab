@@ -93,6 +93,14 @@ def build_command(
         f"chown ubuntu:ubuntu {GUEST_KEY_PATH}; "
         f"chmod 0600 {GUEST_KEY_PATH}"
     )
+    guest_sudoers = (
+        "set -eu; install -d -o root -g root -m 0755 /etc/sudoers.d; "
+        "printf '%s\\n' 'ubuntu ALL=(ALL) NOPASSWD:ALL' "
+        "> /etc/sudoers.d/90-ubuntu-ansible; "
+        "chown root:root /etc/sudoers.d/90-ubuntu-ansible; "
+        "chmod 0440 /etc/sudoers.d/90-ubuntu-ansible; "
+        "visudo -cf /etc/sudoers.d/90-ubuntu-ansible"
+    )
     netplan = (
         "set -eu; install -d -m 0755 /etc/netplan; "
         "rm -f /etc/netplan/*.yaml /etc/netplan/*.yml; "
@@ -107,9 +115,10 @@ def build_command(
         "-a",
         str(disk),
         "--install",
-        "openssh-server,python3",
+        "sudo,openssh-server,python3",
     ]
     command.extend(_run_command(account_and_key))
+    command.extend(_run_command(guest_sudoers))
     command.extend(_run_command("set -eu; systemctl enable ssh"))
     command.extend(_run_command("set -eu; rm -f /etc/ssh/ssh_host_*; ssh-keygen -A"))
     command.extend(_run_command(netplan))
