@@ -105,7 +105,7 @@ configure: check-ansible-tools inventory
 	ANSIBLE_CONFIG=$(ANSIBLE_CONFIG_FILE) ansible \
 		-i $(INVENTORY) all -m ansible.builtin.ping -u ubuntu
 	ANSIBLE_CONFIG=$(ANSIBLE_CONFIG_FILE) ansible-playbook \
-		--ask-vault-pass -i $(INVENTORY) $(ANSIBLE_DIR)/playbooks/site.yml
+		--ask-vault-pass --ask-become-pass -i $(INVENTORY) $(ANSIBLE_DIR)/playbooks/site.yml
 
 verify: check-verify-tools inventory
 	ANSIBLE_CONFIG=$(ANSIBLE_CONFIG_FILE) ansible-playbook \

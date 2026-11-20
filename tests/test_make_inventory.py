@@ -416,6 +416,7 @@ class MakeInventoryTests(unittest.TestCase):
             self.assertIn(f"-i {inv_path} all -m ansible.builtin.ping -u ubuntu", invocations[0])
             self.assertIn("ansible-playbook ", invocations[1])
             self.assertIn(f"-i {inv_path} ansible/playbooks/site.yml", invocations[1])
+            self.assertIn("--ask-become-pass", invocations[1])
             events = event_log.read_text().splitlines()
             self.assertLess(events.index(invocations[0]), events.index(invocations[1]))
 
