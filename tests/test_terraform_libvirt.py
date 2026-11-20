@@ -75,14 +75,12 @@ class TerraformLibvirtStaticTests(unittest.TestCase):
         domain = self.main.split('resource "libvirt_domain" "node" {', 1)[1].split("\n}", 1)[0]
         self.assertRegex(domain, r'os\s*=\s*\{\s*type\s*=\s*"hvm"\s*\}')
 
-    def test_domains_configure_a_pty_serial_console_pair(self):
+    def test_domains_do_not_configure_a_pty_serial_console(self):
         domain = self.main.split('resource "libvirt_domain" "node" {', 1)[1].split("\n}", 1)[0]
 
-        self.assertIn("serials = [", domain)
-        self.assertIn('source = { pty = { path = "" } }', domain)
-        self.assertRegex(domain, r'target\s*=\s*\{\s*type\s*=\s*"isa-serial"\s*port\s*=\s*0\s*\}')
-        self.assertIn("consoles = [", domain)
-        self.assertRegex(domain, r'target\s*=\s*\{\s*type\s*=\s*"serial"\s*port\s*=\s*0\s*\}')
+        self.assertNotIn("serials = [", domain)
+        self.assertNotIn("consoles = [", domain)
+        self.assertNotIn("pty", domain)
 
     def test_domains_configure_the_qemu_guest_agent_channel(self):
         domain = self.main.split('resource "libvirt_domain" "node" {', 1)[1].split("\n}", 1)[0]

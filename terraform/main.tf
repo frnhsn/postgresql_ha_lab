@@ -210,21 +210,6 @@ resource "libvirt_domain" "node" {
   }
 
   devices = {
-    serials = [{
-      source = { pty = { path = "" } }
-      target = {
-        type = "isa-serial"
-        port = 0
-      }
-    }]
-
-    consoles = [{
-      target = {
-        type = "serial"
-        port = 0
-      }
-    }]
-
     channels = [{
       source = { unix = { mode = "bind" } }
       target = { virt_io = { name = "org.qemu.guest_agent.0" } }
