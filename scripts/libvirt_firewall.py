@@ -102,6 +102,14 @@ def render_nftables(terraform_output: dict[str, Any]) -> str:
             )
     for zone in ZONE_NAMES:
         lines.append(
+            "    iifname {zone_bridge} oifname {zone_bridge} "
+            "ip saddr {zone_cidr} ip daddr {zone_cidr} counter accept".format(
+                zone_bridge=json.dumps(zones[zone]["bridge"]),
+                zone_cidr=zones[zone]["cidr"],
+            )
+        )
+    for zone in ZONE_NAMES:
+        lines.append(
             '    iifname {client_bridge} oifname {zone_bridge} ip saddr {client_cidr} '
             'ip daddr {zone_cidr} tcp dport {{ 5432, 8008, 2379 }} counter accept'.format(
                 client_bridge=json.dumps(client["bridge"]),

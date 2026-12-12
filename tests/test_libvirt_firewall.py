@@ -45,6 +45,22 @@ class LibvirtFirewallRendererTests(unittest.TestCase):
                 rendered,
             )
 
+    def test_allows_same_zone_bridge_traffic_for_each_zone(self):
+        rendered = render_nftables(terraform_output())
+        drop_index = rendered.index("iifname @lab_bridges drop")
+
+        for zone, cidr in (
+            ("zone-a", "10.101.0.0/24"),
+            ("zone-b", "10.102.0.0/24"),
+            ("zone-c", "10.103.0.0/24"),
+        ):
+            rule = (
+                f'iifname "pg-ha-{zone}" oifname "pg-ha-{zone}" '
+                f"ip saddr {cidr} ip daddr {cidr} counter accept"
+            )
+            self.assertIn(rule, rendered)
+            self.assertLess(rendered.index(rule), drop_index)
+
     def test_allows_client_to_postgres_patroni_and_etcd_client_ports(self):
         rendered = render_nftables(terraform_output())
         for zone, cidr in (
