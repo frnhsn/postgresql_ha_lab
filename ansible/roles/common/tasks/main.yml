@@ -1,4 +1,8 @@
 ---
+- name: Set guest hostname to its inventory node name
+  ansible.builtin.hostname:
+    name: "{{ inventory_hostname }}"
+
 - name: Install common guest utilities
   ansible.builtin.apt:
     name:

@@ -274,6 +274,17 @@ class AnsibleTemplateTests(unittest.TestCase):
         self.assertTrue(agent_task["ansible.builtin.systemd"]["enabled"])
         self.assertEqual(agent_task["ansible.builtin.systemd"]["state"], "started")
 
+    def test_common_role_sets_guest_hostname_from_inventory_name(self):
+        common_tasks = yaml.safe_load((ANSIBLE / "roles/common/tasks/main.yml").read_text())
+        hostname_tasks = [
+            task for task in common_tasks if "ansible.builtin.hostname" in task
+        ]
+        self.assertEqual(len(hostname_tasks), 1)
+        self.assertEqual(
+            hostname_tasks[0]["ansible.builtin.hostname"]["name"],
+            "{{ inventory_hostname }}",
+        )
+
     def test_site_enables_host_routing_before_guest_configuration(self):
         plays = yaml.safe_load((ANSIBLE / "playbooks/site.yml").read_text())
         host_play_indexes = [index for index, play in enumerate(plays) if play.get("hosts") == "localhost"]
