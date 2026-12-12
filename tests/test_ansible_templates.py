@@ -142,6 +142,7 @@ class AnsibleTemplateTests(unittest.TestCase):
 
         self.assertIn("http://198.51.100.21:2379", rendered)
         self.assertIn("http://198.51.100.21:2380", rendered)
+        self.assertIn("enable-grpc-gateway: true", rendered)
         self.assertIn("etcd1=http://198.51.100.21:2380", rendered)
         self.assertIn("etcd2=http://198.51.100.22:2380", rendered)
         self.assertIn("etcd3=http://198.51.100.23:2380", rendered)

@@ -1,5 +1,6 @@
 name: {{ inventory_hostname }}
 data-dir: {{ etcd_data_dir }}
+enable-grpc-gateway: true
 listen-client-urls: "http://{{ service_ip }}:{{ etcd_client_port }},http://127.0.0.1:{{ etcd_client_port }}"
 advertise-client-urls: "http://{{ service_ip }}:{{ etcd_client_port }}"
 listen-peer-urls: "http://{{ service_ip }}:{{ etcd_peer_port }}"
