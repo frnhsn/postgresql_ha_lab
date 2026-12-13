@@ -1,195 +1,109 @@
-# Local Patroni HA Lab
+# Local PostgreSQL HA Lab
 
-A production-style PostgreSQL HA topology for an Ubuntu host, provisioned with
-Terraform and KVM/QEMU/libvirt and configured with Ansible. The lab has eight
-guests: three PostgreSQL 16/Patroni nodes, three etcd members, and two
-HAProxy/Keepalived load balancers. All guests share one physical host and are
-for learning and controlled failure testing, not performance benchmarking or
-physical-host high availability.
+A single-host PostgreSQL 16 cluster built with Patroni, etcd, HAProxy, and
+Keepalived. Terraform provisions eight Ubuntu VMs on KVM/libvirt, and Ansible
+configures the host and guests.
 
-## Topology and resource budget
+This lab is for learning and controlled failure testing. All VMs and logical
+network zones share one physical host, so it does not provide host-level high
+availability or independent failure domains.
 
-| Role | Nodes | vCPU each | RAM each |
-| --- | ---: | ---: | ---: |
-| PostgreSQL + Patroni | 3 | 1 | 1536 MiB |
-| etcd DCS | 3 | 1 | 768 MiB |
-| HAProxy + Keepalived | 2 | 1 | 512 MiB |
-| **Total** | **8** | **8** | **7936 MiB** |
+## Project Structure
 
-Terraform creates a static management network and four routed workload
-networks. Every VM has exactly two NICs: `mgmt0` on the management network, and
-one workload NIC (`service0` for PostgreSQL/etcd or `client0` for load
-balancers). The management network provides the stable host-to-guest SSH and
-Ansible path; Ansible configures the workload NICs and their routes. The
-PostgreSQL and etcd nodes are distributed across the three workload zones, and
-both load balancers share the client network. The zones represent logical
-failure-test zones only; they do not provide physical or cloud availability-zone
-isolation. Keepalived uses multicast VRRP on the client network. The VIP is
-reachable from the host and routed lab guests, not exposed on the physical LAN.
+```text
+.
+├── ansible/                         # Configure the host and guest services
+│   ├── group_vars/                  # Shared variables and vault example
+│   ├── playbooks/                   # Deploy, verify, and configure host networking
+│   └── roles/
+│       ├── common/                  # Shared guest setup
+│       ├── etcd/                    # etcd cluster
+│       ├── guest_network/           # Guest workload networking
+│       ├── host_router/             # Host routing
+│       ├── load_balancer/           # HAProxy and Keepalived
+│       └── postgresql_patroni/      # PostgreSQL and Patroni
+├── docs/
+│   └── ha-testing/                  # Failure-test catalog and cases
+├── scripts/                         # Image, inventory, and firewall helpers
+├── terraform/                       # Libvirt VMs, networks, and guest bootstrap
+├── tests/                           # Tests for infrastructure and helper scripts
+├── Makefile                         # Common validation and deployment commands
+└── README.md                        # Project overview and setup instructions
+```
 
-| Network | CIDR | Gateway | Guest addresses |
+Terraform defines the VMs and networks. Ansible configures host routing, guest
+networking, the database cluster, and the load balancers. Scripts prepare guest
+images, generate Ansible inventory, and manage lab-scoped firewall rules.
+
+## Topology and Networks
+
+The lab has three PostgreSQL/Patroni nodes, three etcd nodes, and two
+HAProxy/Keepalived load balancers. Every VM has a management NIC and one
+workload NIC. PostgreSQL and etcd nodes are distributed across three logical
+zones; both load balancers share the client network.
+
+| Network | CIDR | Gateway | Guests and addresses |
 | --- | --- | --- | --- |
-| Zone A | `10.101.0.0/24` | `10.101.0.1` | pg1 `.11`, etcd1 `.21` |
-| Zone B | `10.102.0.0/24` | `10.102.0.1` | pg2 `.12`, etcd2 `.22` |
-| Zone C | `10.103.0.0/24` | `10.103.0.1` | pg3 `.13`, etcd3 `.23` |
-| Client | `10.99.0.0/24` | `10.99.0.1` | VIP `.10`, lb1 `.11`, lb2 `.12` |
-| Management | `10.98.0.0/24` | `10.98.0.1` | pg1 `.11`, pg2 `.12`, pg3 `.13`, etcd1 `.21`, etcd2 `.22`, etcd3 `.23`, lb1 `.31`, lb2 `.32` |
+| Zone A | `10.101.0.0/24` | `10.101.0.1` | `pg1` `.11`, `etcd1` `.21` |
+| Zone B | `10.102.0.0/24` | `10.102.0.1` | `pg2` `.12`, `etcd2` `.22` |
+| Zone C | `10.103.0.0/24` | `10.103.0.1` | `pg3` `.13`, `etcd3` `.23` |
+| Client | `10.99.0.0/24` | `10.99.0.1` | VIP `.10`, `lb1` `.11`, `lb2` `.12` |
+| Management | `10.98.0.0/24` | `10.98.0.1` | `pg1`–`pg3` `.11`–`.13`, `etcd1`–`etcd3` `.21`–`.23`, `lb1` `.31`, `lb2` `.32` |
 
-The management network is the `pg-ha-mgmt` host bridge with no DHCP pool and no
-guest default route. Its static addresses are for host-to-guest SSH/Ansible, not
-physical-LAN access. Inventory uses each management address as `ansible_host`
-and the `ubuntu` account with the configured SSH private key. The host has a
-directly connected route to the libvirt bridges. Guests get their static routes
-and default route only on the workload NIC; the lab firewall restricts that
-workload default route to scoped egress. Ansible enables host IPv4 forwarding
-before it configures workload networking and guest services.
+The management network provides host-to-guest SSH and Ansible access.
+Keepalived provides the client VIP `10.99.0.10`, reachable from the host and
+routed lab guests but not exposed on the physical LAN. Before deployment, check
+that the lab CIDRs and VIP do not overlap with host, LAN, VPN, or other libvirt
+networks.
 
-The Ubuntu 24.04 LTS cloud image is pinned to the official Noble build
-`20261017` by direct URL. Terraform downloads it once as a base image, then gives
-each guest a 10-GiB qcow2 overlay. Update the pinned image URL deliberately when
-refreshing the guest image. The default libvirt pool path is
-`/mnt/vm-storage/pg-ha`; ensure the mount is persistent and has enough free space.
-Prepare the directory for the system libvirt daemon before applying:
+## Requirements
+
+The host must provide:
+
+- Ubuntu with hardware-assisted KVM, QEMU, and libvirt
+- Access to the configured libvirt URI, which defaults to `qemu:///system`
+- Terraform 1.6 or newer, Ansible Core 2.15 or newer, Python 3, and GNU Make
+- `virsh`, `virt-customize`, `nft`, `pg_isready`, and `sudo`
+- An SSH key pair; defaults are `~/.ssh/id_rsa` and `~/.ssh/id_rsa.pub`
+- Sufficient persistent disk space for the VM images and database data
+
+## Setup
+
+Prepare the libvirt image directory and create local configuration files:
 
 ```sh
 sudo install -d -o libvirt-qemu -g kvm -m 2770 /mnt/vm-storage/pg-ha
-namei -l /mnt/vm-storage/pg-ha
+cp terraform/terraform.tfvars.example terraform/terraform.tfvars
+cp ansible/group_vars/all/vault.yml.example ansible/group_vars/all/vault.yml
 ```
 
-On Ubuntu, `libvirt-qemu:kvm` is the usual QEMU account/group for
-`qemu:///system`; use the account/group configured on your host if different.
-The daemon needs execute (traverse) permission on every parent directory and
-write permission on the pool directory. The setgid bit keeps new files in the
-`kvm` group. If AppArmor denies access under `/mnt`, add a narrowly scoped local
-rule for this pool path. Terraform does not create or chmod the host directory.
-
-## Host prerequisites
-
-Install and configure these manually; repository commands do not install host
-packages or change host settings:
-
-- Ubuntu host with hardware-assisted KVM, QEMU, and libvirt.
-- Access to the configured libvirt URI (the example uses `qemu:///system`) and
-  permission for its QEMU daemon to use the prepared image directory.
-- The `virsh` client; `make apply` uses it to start existing inactive lab networks before Terraform starts guests.
-- `virt-customize` (with a working libguestfs appliance) and `sudo`; image
-  preparation runs `sudo -n virt-customize` on each disposable guest overlay.
-  `make apply` checks the tool and non-interactive sudo authorization before
-  starting networks or applying Terraform.
-- Terraform 1.6 or newer, Ansible Core 2.15 or newer, Python 3, and GNU Make.
-- `nft` and sufficient privilege to manage the lab's nftables table when
-  applying or destroying infrastructure.
-- `pg_isready` on the controller when running the client-VIP verification.
-- An SSH key pair; the defaults are `~/.ssh/id_rsa` and `~/.ssh/id_rsa.pub`.
-- Adequate host CPU, memory, and disk headroom beyond the guest allocation.
-
-Before applying, check the management, client, and three zone CIDRs and VIP for
-overlap with host, LAN, VPN, and other libvirt networks, then adjust
-`terraform/terraform.tfvars` if necessary. Terraform checks overlap among lab
-networks; checking against the rest of the host's network environment remains
-an operator responsibility.
-
-## Configure
-
-1. Prepare the image directory as above. Review
-   `terraform/terraform.tfvars.example`, copy it to
-   `terraform/terraform.tfvars`, and adjust management and workload network
-   values if needed.
-   If updating an existing ignored `terraform.tfvars`, remove the old
-   `libvirt_image_dir_mode`, `libvirt_image_owner`, `libvirt_image_group`, and
-   `libvirt_image_file_mode` entries; directory ownership is prepared on the
-   host, not changed by Terraform.
-2. Confirm the SSH key paths in that file.
-3. Create and encrypt the Ansible vault file before deployment:
-
-   ```sh
-   cp ansible/group_vars/all/vault.yml.example ansible/group_vars/all/vault.yml
-   # Replace every CHANGE_ME value with a unique strong password.
-   ansible-vault encrypt ansible/group_vars/all/vault.yml
-   ```
-
-   The local vault file is gitignored. Do not commit its password or plaintext
-   contents.
-
-The Terraform root is `terraform/`. Its local state will be a **fresh**
-`terraform/terraform.tfstate`; no existing state, tfvars, or database data is
-restored, imported, or migrated. Terraform state and generated inventory stay
-local to the project. Guest bootstrap is cloud-init- and DHCP-free: Terraform
-customizes each new overlay with a static management Netplan, SSH setup, and the
-public key before creating its VM. The provider cache is in the ignored
-`terraform/.terraform/` directory.
-
-## Validate and deploy
+Review `terraform/terraform.tfvars`, set SSH key paths as needed, and adjust
+network ranges if they conflict with networks on the host. Replace every
+`CHANGE_ME` value in the vault file with a unique strong password, then encrypt
+it before provisioning:
 
 ```sh
-make fmt
-make test
-make validate
-make plan
-make up
+ansible-vault encrypt ansible/group_vars/all/vault.yml
 ```
 
-`make fmt`, `make test`, and `make validate` do not apply infrastructure, invoke
-the firewall helper, change host sysctls, or require `nft`, `pg_isready`, or a
-running libvirt daemon. `make validate` initializes providers and runs Terraform
-validation and Ansible syntax checks. `make plan` displays the Terraform plan.
+Terraform state, the local variables file, and generated Ansible inventory stay
+in the project directory and are not committed. The vault file must remain
+encrypted and must not be committed in plaintext.
 
-`make up` requires the encrypted vault, applies Terraform, installs/replaces the
-lab-scoped forwarding/NAT rules, generates Ansible inventory, confirms
-SSH/Ansible reachability over management addresses, configures host routing and
-guests, and verifies the cluster baseline. The firewall permits
-peer-zone traffic for Patroni/etcd, client-to-backend PostgreSQL/Patroni and
-etcd-client traffic, and DNS/NTP/HTTP(S) guest egress. It masquerades only lab
-CIDRs leaving lab bridges, accepts established return traffic, and drops other
-forwarding involving lab bridges. It manages only `inet pg_ha_lab`; it does not
-flush or rewrite the host's global nftables ruleset.
+## Common Commands
 
-`make apply` checks the required tools and sudo access, starts any already-defined
-inactive management/workload networks, then applies Terraform. Terraform
-customizes each new guest overlay before its domain is created: it installs
-`openssh-server` and Python, prepares the `ubuntu` SSH account/key and host keys,
-disables cloud-init, and writes static management Netplan for `mgmt0`. The
-management interface has no DHCP and does not supply the guest default route.
-The existing workload NIC MACs are retained; Terraform attaches those NICs but
-does not configure their guest addresses.
+| Command | Purpose |
+| --- | --- |
+| `make fmt` | Check Terraform formatting |
+| `make test` | Run local unit tests |
+| `make validate` | Validate Terraform and check Ansible syntax |
+| `make plan` | Validate configuration and show the Terraform plan |
+| `make apply` | Create or update VMs and apply lab firewall rules |
+| `make configure` | Configure the host and guests with Ansible |
+| `make verify` | Check the healthy cluster baseline |
+| `make up` | Apply infrastructure, configure the cluster, and verify it |
+| `make destroy` | Destroy the VMs and remove lab-owned host configuration |
 
-After Terraform creates the VMs, `make apply` applies the lab-scoped host
-firewall rules. It does not run Ansible. `make configure` renders the
-Terraform inventory and first runs Ansible's `ping` module as `ubuntu` against
-the management addresses. This SSH preflight must succeed before `site.yml`
-starts any guest-network, host-routing, or service play. The playbook then
-persists `net.ipv4.ip_forward=1` in the host-owned
-`/etc/sysctl.d/90-pg-ha-lab-router.conf`, enables it for the current boot,
-configures only the workload Netplan file/routes (serially), and installs
-`qemu-guest-agent` and guest services. Service IPs stay on the workload networks;
-Ansible's SSH target remains each node's management address.
-
-This is not an in-place migration for VMs created with the old single-NIC
-design. Review the complete Terraform plan before applying: the NIC/bootstrap
-changes can replace guest domains, and destroying/replacing a guest can destroy
-its local database data. Back up databases and retain any state/data you need;
-no state import, address migration, or data migration is automated here.
-
-Before Terraform apply, `make apply` starts any already-defined inactive
-management, client, or zone networks for the configured cluster; missing
-networks are skipped for first-time provisioning, and unrelated networks are
-untouched. It then bootstraps and provisions VMs and applies the firewall rules
-without running Ansible; `make configure` or `make up` performs the management
-SSH preflight, enables host forwarding, converges workload Netplan, and
-configures services.
-The Makefile uses `sudo` for firewall changes and checks authorization before
-changing infrastructure. If already privileged to manage nftables, pass
-`SUDO=` (for example, `make SUDO= apply`); image preparation still requires the
-`sudo` executable and successful `sudo -n true` because Terraform invokes the
-image helper through non-interactive sudo.
-
-Verification confirms etcd health, exactly one Patroni primary and two
-replicas, and PostgreSQL reachability through the client VIP. It does not stop
-services, reboot VMs, partition networks, or otherwise inject faults.
-
-To remove the deployment, run `make destroy`. Terraform asks for confirmation;
-destroying the guests removes their local database data. After a successful
-Terraform destroy, the target removes only the lab sysctl drop-in and the
-`inet pg_ha_lab` firewall table. `sysctl --system` reloads the remaining host
-configuration; unrelated sysctl files are not removed. Neither deployment nor
-teardown is part of validation.
+Review the Terraform plan before applying changes. Replacing or destroying a VM
+can delete its local database data. `make destroy` removes the VMs and their
+data, so back up anything you need first.

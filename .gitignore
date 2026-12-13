@@ -10,4 +10,4 @@ ansible/group_vars/all/vault.yml.bak
 ansible/.vault_pass
 __pycache__/
 *.py[cod]
-.superpowers/
+docs/superpowers/
